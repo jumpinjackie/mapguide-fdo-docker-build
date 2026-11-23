@@ -196,6 +196,46 @@ Three things to keep in mind:
 With no running container, a one-shot `run --rm` is a fine fallback — see
 [Verifying a leak fix](#verifying-a-leak-fix) for the mount, install and `LD_LIBRARY_PATH` recipe.
 
+### When the sandbox cannot reach the container engine
+
+An agent working under an aggressive sandbox may find the engine unusable before any container
+exists: `podman version` itself failing, or `run` dying while setting up namespaces, mounts, cgroups
+or device nodes. That is not a result and not permission to skip validation or to narrow it. Do the
+part that needs no container, then hand the rest over as commands the user can run.
+
+Every command in the hand-off states **where it runs**, because that split is the part a reader gets
+wrong: `build_thin.sh`, `env_test_thin.sh`, `make_installer.sh` and `image_install.sh` are **host**
+commands; everything under `/tmp/work` (`build_mapguide_incremental.sh`,
+`run_mapguide_tests.sh`, `./mgserver test`, a provider's `UnitTest`) runs **inside** a container; and
+`svn`/`git` commands are neither — leave them out of the block. Also state the image and build
+configuration, the mounts the commands assume, which repo script the block is equivalent to, and the
+pass criterion, so the user can either paste it or run the script and know it is the same thing.
+Prefer naming the repo's script over reconstructing what it does.
+
+If the blocker is ownership rather than the engine — a build tree or `caches/**` left owned by another
+uid by an earlier container run, so an incremental build cannot write to it — put the repair in the
+same block, marked as needing root, with the paths it covers. Do not dodge it by building a fresh
+tree: that discards the incremental build the user is relying on, and it is not the validation they
+asked for.
+
+A worked example, equivalent to `run_mapguide_tests.sh --component Selection` after an edit under
+`Common/PlatformBase`:
+
+```
+[host]                      . ./container_engine.sh
+[host]                      $DOCKER_CMD ps --format '{{.ID}}  {{.Image}}'   # reuse the Debug container if one is up
+[host]                      $DOCKER_CMD exec <id> bash -lc \
+                              'cd /tmp/work/build_area/mapguide && cmake --build . --target MgUnitTesting'
+
+[inside mapguide_ubuntu22_develop_thin_x64]
+  cd /tmp/work/build_area/mapguide/Server/src/Core
+  export LD_LIBRARY_PATH=/tmp/work/build_area/mapguide/Server/src/Core:/tmp/work/build_area/mapguide/Server/src/UnitTesting:/usr/local/fdo-4.2.0/lib64
+  ./mgserver test Selection
+```
+
+Say plainly that the change is **unverified** until the output comes back, and name what the block
+should show — here `test cases: 5 | 5 passed`, and for a leak fix no `Direct leak` and no `SUMMARY:`.
+
 ## Common workflows
 
 ### 1. Checkout sources
@@ -928,6 +968,7 @@ See [CPP_STYLE.md](./CPP_STYLE.md) — applies to edits under `MgDev` and `fdo`.
 - **Release vs Debug** — a Debug (ASan) pass does not validate the Release build. Release's optimiser assumes `this` is never NULL and deletes the NULL guards that Debug's `-O0` keeps, so a suite can pass in Debug and segfault in Release; run the affected suite in **both** configurations. See the NULL-`this` note in [CPP_STYLE.md](./CPP_STYLE.md).
 - **Shipped-header changes** — check the [current mode](#current-cycle) first. A change to a header the SDK installs can move the provider-facing ABI; see [FDO API/ABI compatibility](#fdo-apiabi-compatibility) for how to rule it in or out. For `mapguide` the equivalent question is whether the binding surface moved, not whether a C++ class did; see [MapGuide API/ABI compatibility](#mapguide-apiabi-compatibility).
 - **Container-based validation** — run it in the container that is already running for that target and build configuration (`$DOCKER_CMD exec`), not in a freshly started one; see [Running commands inside build containers](#running-commands-inside-build-containers).
+- **Container engine unreachable (sandboxed agent)** — never report the change as validated and never drop the step: hand the user the commands with their context (`[host]` vs `[inside <image>]`), the image and build configuration they assume, and the pass criterion. See [When the sandbox cannot reach the container engine](#when-the-sandbox-cannot-reach-the-container-engine).
 - **A byte source built over a directory wedges the socket protocol on POSIX.** `open()` succeeds on a directory there and `lseek(SEEK_END)` returns `LLONG_MAX`, so an `MgByteSource` over one serializes a stream header claiming 2^63-1 bytes; the first `read()` then fails with `EISDIR` *after* that header, leaving the peer in `recv_n` forever and the connection desynchronised — a hang, not a failure. `ByteSourceFileImpl::LoadFile` now rejects a directory with `MgFileIoException` (Windows failed the open outright all along), which is what let the three binding runners stop skipping `ApplyResourcePackage` off Windows. The wedge itself is general: any client that dies mid-`WriteStream` strands a server operation thread, because nothing bounds what a client may declare.
 - **SWIG is pinned to 4.3.1 on both platforms; never take it from the distro.** The bindings are generated by SWIG proper and one version must generate all of them, so the version `MgDev/cmake_bootstrap.sh` builds (4.3.1 today) is the only one allowed: `find_package(SWIG 4.1)` accepts anything *newer*, so a distro package silently changes the generated Java/PHP glue while the .NET glue the same tree produced came from another SWIG. The images therefore ship no SWIG package, and `run_mapguide_tests.sh` installs the pinned release over `/usr/local/bin/swig` when what is there is not it, refuses to build a tree configured against another version, and regenerates the common-libs subset when that one was. Do not add a `swig` line to a `cmd_prepare_*` template to "fix" a missing SWIG — read the version from the bootstrap, which is what the harness does. Windows pins the same version by convention rather than by a check: `$(SWIG_DIR)` is expected to be a 4.3.1 binary install, and the `*.vcxproj` ask it for the C# glue. Because both platforms run one SWIG, the **flag set** passed to `swig -csharp` is what decides whether the two produce the same C#, so it must not drift: `Bindings/src/Bindings/DotNet/*/CMakeLists.txt` passes the same four suppressions the `*.vcxproj` do, and `-DSWIG_CSHARP_NO_WSTRING_EXCEPTION_HELPER` is load-bearing — 4.3 no longer emits the `SWIGWStringHelper` class, and without that flag its remaining user (the exception helper) still references it, which does not compile (CS0103). Suppressing the class instead is the trap: that combination was measured to emit references with no class definition.
 - **The PHP interpreter is not a CMake artefact.** `cmake --install` installs the extension and `webserverextensions/php/lib/php.ini`, never an interpreter, so the PHP suite needs one from elsewhere: `build_mapguide_incremental.sh` now builds it with `cmake_linuxapt.sh --php-only` (the full-build recipe without httpd/tomcat/fusion), and `run_mapguide_tests.sh` otherwise uses the release tarball, a `--php-path`, or the CLI already built in `<linuxapt>/LinuxApt/php-*/sapi/cli/php`. Two things about that build are load-bearing and easy to lose: it configures **without `--with-apxs2`** (no `apxs` in a thin container) and therefore must pass **`--enable-zts`**, because the extension is a `TS` module and an `NTS` interpreter refuses to load it; and the reuse test in `build_php()` compares both settings against the tree's `config.nice`, so a tree built the other way is reconfigured rather than silently reused.
