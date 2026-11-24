@@ -20,7 +20,7 @@ Download unixODBC: https://www.unixodbc.org/
 
  * Download version: `2.3.12`
 
-Download postgresql: https://ftp.postgresql.org/pub/source/v16.1/postgresql-16.1.tar.gz
+Download postgresql: https://ftp.postgresql.org/pub/source/v19.0/postgresql-19.0.tar.gz
 
 Download MariaDB Connector/C: https://dlm.mariadb.com/3677127/Connectors/c/connector-c-3.3.8/mariadb-connector-c-3.3.8-src.tar.gz
 

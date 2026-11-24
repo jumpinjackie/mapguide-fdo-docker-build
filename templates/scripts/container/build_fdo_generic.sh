@@ -13,7 +13,7 @@ echo " Config - ${FDO_BUILD_CONFIG}"
 
 ccache -s
 ZLIB_VER=1.3.1
-PGSQL_VER=16.1
+PGSQL_VER=19.0
 UNIXODBC_VER=2.3.12
 MARIADB_CONNECTOR_VER=3.3.8
 THIRDPARTY_BUILD_DIR=/tmp/work/build_area/fdo_thirdparty
@@ -90,7 +90,7 @@ if [ ! -f /usr/local/lib/mariadb/libmariadbclient.a ]; then
 fi
 # Build PostgreSQL client if required
 if [ ! -f /usr/local/pgsql/lib/libpq.a ]; then
-    if [ ! -d $PG_BUILD_ROOT ]; then
+    if [ ! -d $PG_BUILD_ROOT/postgresql-${PGSQL_VER} ]; then
         mkdir -p $PG_BUILD_ROOT
         echo "Extracting PostgreSQL tarball"
         tar -zxf $SDKS_DIR/postgresql-${PGSQL_VER}.tar.gz -C $PG_BUILD_ROOT    
@@ -100,7 +100,7 @@ if [ ! -f /usr/local/pgsql/lib/libpq.a ]; then
     # Ref: https://github.com/kvic-z/pixelserv-tls/issues/22
     #
     # Also static build does not add -fPIC, so pass that in through CFLAGS
-    CFLAGS="-fPIC" ./configure --with-openssl --without-icu --without-readline --enable-silent-rules --with-pic --enable-static --disable-shared
+    CFLAGS="-fPIC" ./configure --with-ssl=openssl --without-icu --without-readline
     # Based on this: https://stackoverflow.com/a/29810073
     # We should be able to build only libpq by building everything inside src/interfaces/libpq
     cd $PG_BUILD_ROOT/postgresql-${PGSQL_VER}/src/interfaces/libpq || exit
