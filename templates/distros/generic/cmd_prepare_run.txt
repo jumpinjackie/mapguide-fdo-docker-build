@@ -1,4 +1,5 @@
 yum clean all -y \
 && yum update -y \
 && yum install -y epel-release wget which file findutils \
-&& yum install -y gcc gcc-c++ automake ccache cmake libtool flex perl-IPC-Cmd perl-Time-Piece
+&& yum install -y gcc gcc-c++ automake ccache cmake libtool flex perl-IPC-Cmd perl-Time-Piece \
+&& yum install -y glibc-langpack-en glibc-langpack-fr glibc-langpack-ja libaio

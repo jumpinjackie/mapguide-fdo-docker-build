@@ -312,19 +312,92 @@ echo "FDO install completed in $(format_elapsed $((SECONDS - INSTALL_START)))"
 # it switches to with setlocale() has to exist: en_US.iso88591, en_US.utf8, fr_FR.iso88591 and
 # ja_JP.eucjp. Debian's locale-gen spells the ISO-8859-1 variants without a codeset suffix (en_US,
 # fr_FR), and only ja_JP.EUC-JP used to be generated, which left the fr_FR.iso88591 case -- the only
-# one using a non-ASCII value -- failing. The generic (RHEL-family) images have localedef but no
-# locale-gen, so generate the same four names directly there.
-if command -v locale-gen >/dev/null 2>&1; then
-    locale-gen en_US en_US.UTF-8 fr_FR ja_JP.EUC-JP
-    update-locale
-elif command -v localedef >/dev/null 2>&1; then
-    localedef -i en_US -f ISO-8859-1 en_US.iso88591 2>/dev/null || true
-    localedef -i en_US -f UTF-8 en_US.utf8 2>/dev/null || true
-    localedef -i fr_FR -f ISO-8859-1 fr_FR.iso88591 2>/dev/null || true
-    localedef -i ja_JP -f EUC-JP ja_JP.eucjp 2>/dev/null || true
-else
-    echo "WARNING: neither locale-gen nor localedef is available; the SHP locale test will fail"
+# one using a non-ASCII value -- failing.
+#
+# locale-gen is Debian/Ubuntu-only. The RHEL-family generator is localedef, but glibc-common does
+# not install the locale sources it needs: the compiled locales (and the sources, when present) come
+# from the glibc-langpack-<lang> packages. So detect localedef, install the langpacks for anything
+# still missing, and only run localedef when it actually has source data to work from.
+shp_locale_available()
+{
+    locale -a 2>/dev/null | grep -qix "$1"
+}
+
+# setlocale() falls back from a codeset-suffixed name to the base name, which is why the suite's
+# en_US.iso88591 request works with only en_US installed. Treat the base locale as covering it so
+# the check does not demand a variant the langpack deliberately does not ship (there is no
+# en_US.iso88591 or fr_FR.iso88591 in the Rocky langpacks; the base locale is ISO-8859-1).
+shp_locale_covered()
+{
+    case "$1" in
+        en_US.iso88591) shp_locale_available en_US || shp_locale_available en_US.iso88591 ;;
+        fr_FR.iso88591) shp_locale_available fr_FR || shp_locale_available fr_FR.iso88591 ;;
+        ja_JP.eucjp)    shp_locale_available ja_JP || shp_locale_available ja_JP.eucjp ;;
+        *)              shp_locale_available "$1" ;;
+    esac
+}
+
+shp_missing_locales()
+{
+    missing=
+    for loc in en_US.iso88591 en_US.utf8 fr_FR.iso88591 ja_JP.eucjp; do
+        shp_locale_covered "$loc" || missing="$missing $loc"
+    done
+    echo "$missing"
+}
+
+shp_generate_locales()
+{
+    if command -v locale-gen >/dev/null 2>&1; then
+        locale-gen en_US en_US.UTF-8 fr_FR ja_JP.EUC-JP
+        update-locale
+    elif command -v localedef >/dev/null 2>&1 \
+         && [ -d /usr/share/i18n/locales ] \
+         && [ -n "$(ls -A /usr/share/i18n/locales 2>/dev/null)" ]; then
+        # Only when the sources are actually installed; Rocky's glibc-common leaves that directory
+        # empty and the data lives in the glibc-langpack-<lang> packages instead.
+        # Use the exact names the suite asks for, so a langpack that spells a codeset differently
+        # (ja_JP.eucJP, fr_FR.ISO-8859-1) still leaves a locale setlocale() can find.
+        localedef -i en_US -f ISO-8859-1 en_US.iso88591 2>/dev/null || true
+        localedef -i en_US -f UTF-8 en_US.utf8 2>/dev/null || true
+        localedef -i fr_FR -f ISO-8859-1 fr_FR.iso88591 2>/dev/null || true
+        localedef -i ja_JP -f EUC-JP ja_JP.eucjp 2>/dev/null || true
+    fi
+}
+
+shp_install_locale_packages()
+{
+    # The RHEL-family equivalent of Debian's `locales` package. Only the languages still missing
+    # are installed; a failure (for example no network) is reported by the warning below rather
+    # than aborting the run.
+    pkgs=
+    if ! shp_locale_covered en_US.iso88591 || ! shp_locale_covered en_US.utf8; then
+        pkgs="$pkgs glibc-langpack-en"
+    fi
+    shp_locale_covered fr_FR.iso88591 || pkgs="$pkgs glibc-langpack-fr"
+    shp_locale_covered ja_JP.eucjp || pkgs="$pkgs glibc-langpack-ja"
+    [ -z "$pkgs" ] && return 0
+    echo "Installing locale data for the SHP suite:$pkgs"
+    if command -v dnf >/dev/null 2>&1; then
+        dnf install -y $pkgs >/dev/null 2>&1 || true
+    elif command -v microdnf >/dev/null 2>&1; then
+        microdnf install -y $pkgs >/dev/null 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y $pkgs >/dev/null 2>&1 || true
+    fi
+}
+
+if [ -n "$(shp_missing_locales)" ]; then
+    shp_generate_locales
+    if [ -n "$(shp_missing_locales)" ]; then
+        # localedef could not run (no source data): install the langpacks and try again.
+        shp_install_locale_packages
+        shp_generate_locales
+    fi
 fi
+for loc in en_US.iso88591 en_US.utf8 fr_FR.iso88591 ja_JP.eucjp; do
+    shp_locale_covered "$loc" || echo "WARNING: locale $loc is not available; the SHP locale tests will fail (install the matching glibc-langpack-* package)"
+done
 
 # FDO's narrow (char) ODBC path emits UTF-8, and unixODBC converts that narrow SQL to wide using
 # LC_CTYPE. A C program starts in the "C" locale no matter what the environment says, so the suites
@@ -505,10 +578,24 @@ then
     if [ -z "$oracle_lib_dir" ] || [ ! -d "$oracle_lib_dir" ]; then
         echo "  >> WARNING: Oracle Instant Client not found (ORACLE_LIBRARY_CLNTSH in CMakeCache.txt points at '$oracle_lib_dir'), the suite will fail to load libclntsh"
     fi
-    # OCI needs libaio, which the develop images install; check anyway, as the suite may be running
-    # in a different image (a _build_ image built before that dependency was added, for instance)
+    # OCI needs libaio, which the develop images install (`libaio1` on ubuntu, `libaio` on the
+    # RHEL-family generic image); install it when it is missing, as the suite may be running in an
+    # image built before that dependency was added.
     if ! ldconfig -p 2> /dev/null | grep -q 'libaio\.so\.1'; then
-        echo "  >> WARNING: libaio.so.1 is not installed in this image, the Oracle client cannot load without it (apt-get install -y libaio1)"
+        echo "  >> libaio.so.1 is missing (the Oracle Instant Client needs it); installing it"
+        if command -v dnf >/dev/null 2>&1; then
+            dnf install -y libaio >/dev/null 2>&1 || true
+        elif command -v microdnf >/dev/null 2>&1; then
+            microdnf install -y libaio >/dev/null 2>&1 || true
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y libaio >/dev/null 2>&1 || true
+        elif command -v apt-get >/dev/null 2>&1; then
+            apt-get update >/dev/null 2>&1 || true
+            apt-get install -y libaio1 >/dev/null 2>&1 || true
+        fi
+    fi
+    if ! ldconfig -p 2> /dev/null | grep -q 'libaio\.so\.1'; then
+        echo "  >> WARNING: libaio.so.1 is not installed in this image, the Oracle client cannot load without it (apt-get install -y libaio1, or dnf install -y libaio on RHEL/Fedora/Rocky)"
     fi
     # The suite opens connections both from a full connection string (KG_DEFAULT_ORA_CONNECTION) and
     # from a username/password/service triplet (KG_ORA_*), and the King Oracle README in the FDO

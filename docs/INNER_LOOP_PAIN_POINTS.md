@@ -102,8 +102,14 @@ build's dependency installs are available to every later container. Two things c
 that way and are restored on demand: `atomic.h` is copied by `build_mapguide_incremental.sh` (and by
 `run_mapguide_tests.sh` before it builds the web tier itself), and ninja is copied from
 `sdks/tools/ninja` by `ensure_ninja.sh` (the generic images do not install it; their full builds
-copy it the same way). `run_fdo_tests.sh` also falls back to `localedef` when the image has no
-`locale-gen`, which is what the SHP locale fixtures need on `generic`.
+copy it the same way). `run_fdo_tests.sh` also handles the SHP locales portably. `locale-gen` is
+Debian/Ubuntu-only; on RHEL/Fedora/Rocky the generator is `localedef`, but the locale data is not in
+`glibc-common` (its `/usr/share/i18n/locales` is empty) — it comes from the `glibc-langpack-<lang>`
+packages. The script detects `locale-gen`, otherwise `localedef`, verifies the four names
+(`en_US.iso88591`, `en_US.utf8`, `fr_FR.iso88591`, `ja_JP.eucjp`) with `locale -a`, and installs the
+missing langpacks (`glibc-langpack-fr` supplies `fr_FR`, the ISO-8859-1 base, and
+`glibc-langpack-ja` supplies `ja_JP.eucjp`; `setlocale` falls back from `fr_FR.iso88591` to
+`fr_FR`) only when the locales are still absent.
 
 Once inside the container the commands are identical to the ubuntu ones; only the host-side
 `--distro`/`--tag` arguments differ (`--distro generic`, no `--tag`).
