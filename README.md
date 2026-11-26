@@ -10,6 +10,10 @@ This is a docker-driven build system for MapGuide and FDO
 
 # Usage
 
+> Just want the commands? [Quick reference: the rapid inner loop](#quick-reference-the-rapid-inner-loop)
+> collects the host/container invocation for a day of FDO and MapGuide iteration in one place.
+> The rest of this section explains what each step does.
+
 ## 1. Clone this repo and checkout MapGuide/FDO repositories
 
 ```
@@ -82,6 +86,113 @@ These 2 combined, result in a build pipeline that is very fast for builds after 
 ## 4. Inner-loop development and testing
 
 The build images are *thin*: they carry only toolchains and libraries, while source, compiler output and the `ccache` cache are read from and written to host-mounted volumes. This means you can keep a build container running, edit sources on the host, and rebuild incrementally instead of re-running a full non-interactive build for each change. This is the fastest way to iterate, and it lets you selectively run individual test suites after a build.
+
+### Quick reference: the rapid inner loop
+
+Every command needed for day-to-day FDO and MapGuide iteration, in one place. Each block is
+marked **[host]** (runs on the docker host, from this repo's root) or **[container]** (runs
+inside the interactive build container), because that split is the part that trips people up.
+The numbered sections below explain each step.
+
+**One-time setup, then the first full build** **[host]**:
+
+```
+./svn_checkout.sh
+./env_setup.sh --target fdo --distro ubuntu --tag 22.04 --cpu x64
+./env_setup.sh --target mapguide --distro ubuntu --tag 22.04 --cpu x64
+./build_thin.sh --target fdo --distro ubuntu --tag 22 --cpu x64
+./build_thin.sh --target mapguide --distro ubuntu --tag 22 --cpu x64
+```
+
+> `env_setup.sh` takes the full distro version (`22.04`); `build_thin.sh` takes the major tag
+> (`22`). FDO must be built and its SDK tarball present in `artifacts/` before MapGuide. Add
+> `--debug` to both `build_thin.sh` calls to iterate on the ASan/LSan-instrumented tree; Debug
+> and Release are separate containers and separate build trees.
+
+**Drop into the container you will iterate in** **[host]**:
+
+```
+./build_thin.sh --target fdo --distro ubuntu --tag 22 --cpu x64 --interactive
+./build_thin.sh --target mapguide --distro ubuntu --tag 22 --cpu x64 --interactive
+```
+
+> If a build container for that target is already running, `exec` into it instead of starting
+> another one (each image name identifies the target):
+>
+> ```
+> . ./container_engine.sh
+> $DOCKER_CMD ps --format '{{.ID}}  {{.Image}}  {{.Status}}'
+> $DOCKER_CMD exec -it <id> bash
+> ```
+
+**FDO: rebuild and test after an edit** **[container, `fdo_<distro>_develop_thin_<cpu>`]**:
+
+```
+# rebuild and reinstall (a quick compile check, or to hand a fresh SDK to MapGuide;
+# run_fdo_tests.sh also runs this install step before the suites)
+cd /tmp/work/build_area/fdo && cmake --build . --target install
+
+# all default suites (Core, SDF, SQLite, OGR, GDAL, SHP)
+/tmp/work/scripts/run_fdo_tests.sh --log-path /tmp/work/artifacts/test-logs \
+    --fdo-build-dir /tmp/work/build_area/fdo
+
+# only the suite you are iterating on
+/tmp/work/scripts/run_fdo_tests.sh --log-path /tmp/work/artifacts/test-logs \
+    --fdo-build-dir /tmp/work/build_area/fdo --no-default-suites --with-sdf
+```
+
+Run a single test binary directly, which is the tightest loop for one suite:
+
+```
+cd /tmp/work/build_area/fdo/Providers/GenericRdbms/Src/UnitTest
+export NLSPATH=/tmp/work/build_area/fdo/nls/linux/en_US/%N
+./UnitTestPostGis initfiletest=/tmp/work/scripts/test_init/PostGisInit.txt FdoConstraintsTest
+```
+
+**MapGuide: rebuild and test after an edit** **[container, `mapguide_<distro>_develop_thin_<cpu>`]**:
+
+```
+# installs the FDO SDK when this container is new, then builds mgserver + MgUnitTesting
+/tmp/work/scripts/build_mapguide_incremental.sh
+
+# just the component you are iterating on
+/tmp/work/scripts/run_mapguide_tests.sh --log-path /tmp/work/artifacts/test-logs \
+    --mapguide-build-dir /tmp/work/build_area/mapguide --component RenderingService
+
+# every server suite, one process per component
+/tmp/work/scripts/run_mapguide_tests.sh --log-path /tmp/work/artifacts/test-logs \
+    --mapguide-build-dir /tmp/work/build_area/mapguide
+```
+
+Other entry points, from the same container:
+
+```
+# real server, reactor path, and shutdown/leak check (no packaging needed)
+/tmp/work/scripts/run_mapguide_tests.sh --mapguide-build-dir /tmp/work/build_area/mapguide \
+    --log-path /tmp/run-logs --run-mode
+
+# web tier: C++ web runner plus the Java, PHP and .NET binding suites
+/tmp/work/scripts/run_mapguide_tests.sh --mapguide-build-dir /tmp/work/build_area/mapguide \
+    --log-path /tmp/work/artifacts/test-logs --tier web
+
+# MgPortable: C++ and .NET suites
+/tmp/work/scripts/run_mapguide_tests.sh --mapguide-build-dir /tmp/work/build_area/mapguide \
+    --log-path /tmp/work/artifacts/test-logs --tier portable
+```
+
+Run one MapGuide suite by hand:
+
+```
+cd /tmp/work/build_area/mapguide/Server/src/Core
+LD_LIBRARY_PATH=$PWD:$PWD/../UnitTesting:/usr/local/fdo-4.2.0/lib64 \
+    ./mgserver test RenderingService /tmp/UnitTestResults_RenderingService.xml
+```
+
+> `build_mapguide_incremental.sh` only builds `mgserver` and `MgUnitTesting`. An edit under
+> `Web/` needs `--target mod_mgmapagent-4.0.1` (or the relevant web target), and `--install`
+> installs the result for anything driven through an installed tree. The same commands work in
+> a `--debug` container, but never install or copy a library between the Debug and Release
+> trees: they are different runtimes.
 
 ### 4.1 Drop into the build container
 
