@@ -15,6 +15,18 @@
 BUILD_DIR=/tmp/work/build_area/mapguide
 ARTIFACTS_DIR=/tmp/work/artifacts
 PATCHES_DIR=/tmp/work/patches
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+
+# The generic full build extracts its pinned JDK and ant under /opt; a fresh container has the
+# directories (persisted with /opt) but not the environment. Java binding targets need both.
+if [ -z "$JAVA_HOME" ] && [ -x /opt/java/openjdk/bin/java ]; then
+    JAVA_HOME=/opt/java/openjdk
+    export JAVA_HOME
+fi
+if [ -z "$ANT_HOME" ] && [ -x /opt/ant/bin/ant ]; then
+    ANT_HOME=/opt/ant
+    export ANT_HOME
+fi
 DEFAULT_TARGETS="mgserver MgUnitTesting"
 TARGETS=
 DO_INSTALL=0
@@ -39,8 +51,27 @@ require_build_tree()
         echo "FATAL: $BUILD_DIR is not a configured MapGuide build tree"
         echo "Run a full build once so the tree and the OEM dependencies it links against exist:"
         echo "    ./build_thin.sh --target mapguide --distro ubuntu --tag 22 --cpu x64"
+        echo "    ./build_thin.sh --target mapguide --distro generic --cpu x64"
         exit 1
     fi
+}
+
+# A generic tree links thirdparty libraries installed under /usr/local, which build_thin.sh now
+# persists on the host. A tree built before that (or one whose prefix was deleted) cannot link
+# until the full build repopulates it, so say so instead of letting ninja report a missing .a.
+require_tree_dependencies()
+{
+    zlib_lib=$(sed -n 's/^ZLIB_LIBRARY_RELEASE:FILEPATH=//p' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null)
+    case "$zlib_lib" in
+        /usr/local/*)
+            if [ ! -f "$zlib_lib" ]; then
+                echo "FATAL: $BUILD_DIR links the generic thirdparty prefix under /usr/local, but it is empty"
+                echo "Run the full generic build once to populate it, then retry:"
+                echo "    ./build_thin.sh --target mapguide --distro generic --cpu x64"
+                exit 1
+            fi
+            ;;
+    esac
 }
 
 fdo_root()
@@ -92,6 +123,7 @@ prepare()
         echo "(--interactive) where FDOSDK and MG_DISTRO are already set."
         echo "Build FDO first if the tarball does not exist yet:"
         echo "    ./build_thin.sh --target fdo --distro ubuntu --tag 22 --cpu x64"
+        echo "    ./build_thin.sh --target fdo --distro generic --cpu x64"
         exit 1
     fi
     case "$install_root" in
@@ -178,8 +210,14 @@ ensure_php()
 
     echo "Building the PHP interpreter into $prefix/webserverextensions/php"
     echo "  (the PHP binding suite needs it; cmake --install only installs its configuration)"
+    # The generic build has no system OpenSSL or shared mbstring; build_mapguide_generic.sh passes
+    # these same two flags. A hand-run without MG_DISTRO is recognised from the OEM env.
+    php_flags=
+    if [ "$MG_DISTRO" = "generic" ] || grep -q '^HAVE_SYSTEM_XERCES=0' "$oem_dir/env_vars.sh" 2>/dev/null; then
+        php_flags="--with-static-openssl --with-php-shared-mbstring"
+    fi
     ( cd "$src_dir" && ./cmake_linuxapt.sh --php-only --prefix "$prefix" \
-        --oem-working-dir "$oem_dir" --working-dir "$linuxapt_dir" )
+        --oem-working-dir "$oem_dir" --working-dir "$linuxapt_dir" $php_flags )
     check_step "building PHP"
 
     if [ ! -x "$php" ]; then
@@ -206,6 +244,7 @@ list_targets()
 build()
 {
     require_build_tree
+    require_tree_dependencies
     cd "$BUILD_DIR" || exit 1
 
     echo "Building in $BUILD_DIR: ${TARGETS}"
@@ -308,6 +347,10 @@ fi
 if [ "$PREPARE_ONLY" -eq 1 ]; then
     exit 0
 fi
+
+# The generic images do not install ninja (their full builds copy it from the SDK volume), and
+# cmake --build honours the generator path recorded in the tree's CMakeCache.
+"$SCRIPT_DIR/ensure_ninja.sh" || exit 1
 
 ensure_php
 build

@@ -98,23 +98,45 @@ The numbered sections below explain each step.
 
 ```
 ./svn_checkout.sh
+
+# ubuntu 22.04
 ./env_setup.sh --target fdo --distro ubuntu --tag 22.04 --cpu x64
 ./env_setup.sh --target mapguide --distro ubuntu --tag 22.04 --cpu x64
 ./build_thin.sh --target fdo --distro ubuntu --tag 22 --cpu x64
 ./build_thin.sh --target mapguide --distro ubuntu --tag 22 --cpu x64
+
+# generic (rockylinux 8) - no --tag
+./env_setup.sh --target fdo --distro generic --cpu x64
+./env_setup.sh --target mapguide --distro generic --cpu x64
+./build_thin.sh --target fdo --distro generic --cpu x64
+./build_thin.sh --target mapguide --distro generic --cpu x64
 ```
 
 > `env_setup.sh` takes the full distro version (`22.04`); `build_thin.sh` takes the major tag
-> (`22`). FDO must be built and its SDK tarball present in `artifacts/` before MapGuide. Add
-> `--debug` to both `build_thin.sh` calls to iterate on the ASan/LSan-instrumented tree; Debug
-> and Release are separate containers and separate build trees.
+> (`22`). `generic` takes neither. FDO must be built and its SDK tarball present in `artifacts/`
+> before MapGuide. Add `--debug` to both `build_thin.sh` calls to iterate on the
+> ASan/LSan-instrumented tree; Debug and Release are separate containers and separate build trees.
 
 **Drop into the container you will iterate in** **[host]**:
 
 ```
+# ubuntu 22.04
 ./build_thin.sh --target fdo --distro ubuntu --tag 22 --cpu x64 --interactive
 ./build_thin.sh --target mapguide --distro ubuntu --tag 22 --cpu x64 --interactive
+
+# generic
+./build_thin.sh --target fdo --distro generic --cpu x64 --interactive
+./build_thin.sh --target mapguide --distro generic --cpu x64 --interactive
 ```
+
+> Once inside the container, the rest of this section is **identical for both distros**: everything
+> lives under `/tmp/work` and the same scripts and build directories are used. The difference is
+> only in what the image provides and what `build_thin.sh` has to persist: the ubuntu images take
+> their third-party libraries from system packages, while `generic` builds them into `/usr/local`
+> (and its pinned JDK/ant into `/opt`) inside the container. For `generic`, `build_thin.sh` binds
+> those two prefixes to `build_area/<cpu>/<config>/generic/{fdo,mapguide}_usr_local` and
+> `.../mapguide_opt` so every later container sees them; do not delete that directory while a
+> build tree is live. Deleting it makes the next generic build recreate the dependencies.
 
 > If a build container for that target is already running, `exec` into it instead of starting
 > another one (each image name identifies the target):
@@ -128,6 +150,9 @@ The numbered sections below explain each step.
 **FDO: rebuild and test after an edit** **[container, `fdo_<distro>_develop_thin_<cpu>`]**:
 
 ```
+# generic only: the image does not install ninja (a no-op on ubuntu)
+/tmp/work/scripts/ensure_ninja.sh
+
 # rebuild and reinstall (a quick compile check, or to hand a fresh SDK to MapGuide;
 # run_fdo_tests.sh also runs this install step before the suites)
 cd /tmp/work/build_area/fdo && cmake --build . --target install
@@ -197,8 +222,13 @@ LD_LIBRARY_PATH=$PWD:$PWD/../UnitTesting:/usr/local/fdo-4.2.0/lib64 \
 ### 4.1 Drop into the build container
 
 ```
+# ubuntu 22.04
 ./build_thin.sh --target fdo --distro ubuntu --tag 22 --cpu x64 --interactive
 ./build_thin.sh --target mapguide --distro ubuntu --tag 22 --cpu x64 --interactive
+
+# generic
+./build_thin.sh --target fdo --distro generic --cpu x64 --interactive
+./build_thin.sh --target mapguide --distro generic --cpu x64 --interactive
 ```
 
 Add `--debug` to work against a `Debug` (ASAN-instrumented) build. The interactive container mounts the same volumes as a non-interactive build and the version/build environment variables (`FDO_BUILD_CONFIG`, `FDO_DISTRO`, `FDO_VER*`, `MG_BUILD_CONFIG`, `MG_DISTRO`, `MG_VER*`) are already set.
@@ -215,6 +245,12 @@ Inside the container everything lives under `/tmp/work`:
 | `/tmp/work/patches` | `patches/` | scratch hand-over diffs (MapGuide container only, empty when the tree is settled) |
 | `/tmp/work/scripts` | `templates/scripts/container` | build/test scripts |
 | `/tmp/ccache` | `caches/<cpu>/<config>/<target>/<distro_label>/.ccache` | ccache cache |
+| `/usr/local` | `build_area/<cpu>/<config>/generic/<target>_usr_local` (**generic only**) | bundled third-party libraries, SWIG, and the FDO/MapGuide install |
+| `/opt` | `build_area/<cpu>/<config>/generic/mapguide_opt` (**generic MapGuide only**) | pinned JDK and ant |
+
+The last two rows are what make the same loop work on `generic`. Its images deliberately ship no system third-party libraries, so the full build compiles them into `/usr/local` inside the container (and extracts its JDK and ant under `/opt`). Binding those prefixes to the host keeps them available to the next container, exactly as the ubuntu images' packages already are.
+
+The bits that still live only in the container are restored on demand: `atomic.h` is copied by `build_mapguide_incremental.sh` (and by `run_mapguide_tests.sh` before it builds the web tier itself), and ninja is copied from `sdks/tools/ninja` by `ensure_ninja.sh` when the image does not ship it. If you change a bundled third-party version in `build_fdo_generic.sh`/`build_mapguide_generic.sh`, delete the matching prefix first: those scripts skip a dependency whose install file already exists, so the persisted copy would otherwise survive the version change.
 
 The build directories created inside the container are:
 
@@ -235,9 +271,10 @@ Run the same scripts that a non-interactive build runs:
 
 > Distro-specific overrides (`build_fdo_<distro_label>.sh`, `build_mapguide_<distro_label>.sh`) take precedence over the generic scripts above.
 
-Because sources, build output and ccache are all on mounted volumes, editing a file under `fdo/` or `mapguide/MgDev` on the host and re-running the script rebuilds only what changed. For an even tighter loop, drive the build directly. For FDO:
+Because sources, build output and ccache are all on mounted volumes, editing a file under `fdo/` or `mapguide/MgDev` on the host and re-running the script rebuilds only what changed. On `generic`, the third-party prefix is mounted too (see [4.1](#41-drop-into-the-build-container)), so the same direct `cmake --build` works in a container that did not run the full build; on ubuntu those libraries come from the image. For FDO:
 
 ```
+/tmp/work/scripts/ensure_ninja.sh   # generic only; a no-op on ubuntu
 cd /tmp/work/build_area/fdo && cmake --build . --target install
 ```
 
@@ -251,13 +288,15 @@ From the host, the wrapper scripts run the suites in a one-shot container and dr
 # Against the thin develop image (source and build tree are mounted from the host)
 ./env_test_thin.sh --target fdo --distro ubuntu22 --cpu x64
 ./env_test_thin.sh --target mapguide --distro ubuntu22 --cpu x64
+./env_test_thin.sh --target fdo --distro generic --cpu x64
+./env_test_thin.sh --target mapguide --distro generic --cpu x64
 
 # Against the non-thin build image (uses the build baked into the image)
 ./env_test.sh --target fdo --distro ubuntu22 --cpu x64
 ./env_test.sh --target mapguide --distro ubuntu22 --cpu x64
 ```
 
-> `env_test_thin.sh` recreates an ad-hoc inner loop and can be flaky. When it misbehaves, run the same scripts inside an interactive container instead.
+> `env_test_thin.sh` recreates an ad-hoc inner loop and can be flaky. When it misbehaves, run the same scripts inside an interactive container instead. For `generic`, the one-shot container mounts the same persisted `/usr/local` (and `/opt`) prefixes as the interactive one (see [4.1](#41-drop-into-the-build-container)), so it reuses the full build's third-party libraries rather than rebuilding them.
 
 Or, inside the interactive build container:
 
@@ -286,7 +325,7 @@ Web tier output is namespaced under `<log-path>/webtier/`, so it sits beside the
 
 `run_fdo_tests.sh` points `NLSPATH` at the generated message catalogues in the build tree when the caller has not already set it, and echoes the value it ends up using. This matters because `env_test.sh`/`env_test_thin.sh` export `NLSPATH` themselves when they start the one-shot container, whereas a hand-run inside an interactive container has nobody to do it — and without it FDO falls back to raw message symbols (for example `FDOSM_220`) instead of resolved English text, which fails every test that asserts on message text (including `FdoApplySchemaTest::TestSchema`).
 
-It also generates the system locales the SHP suite switches between (`en_US.iso88591`, `en_US.utf8`, `fr_FR.iso88591`, `ja_JP.eucjp`), and resets the generated SHP test data before that suite, because those tests create filesets with `IDF_CREATE_NEW` and a leftover from an earlier run fails a later one. The reset deletes `Providers/SHP/TestData` in the build area and copies the tree back from the FDO sources the build was configured against (the `CMAKE_HOME_DIRECTORY` entry in the build tree's `CMakeCache.txt`), so the suite always starts from the state a fresh build has. `TestData/clean`, the script the FDO sources ship, is only the fallback for when those sources cannot be located: it removes `*Generated.*`, `*.idx`, `schema.xml` and `Testing/`, but leaves `TestingSC/`, `InsertTest_default_values/` and the sidecars some tests create inside the shipped data directories behind. `InsertTests::insert_with_locale` calls `setlocale` without checking the result, so when a locale is missing the previous one stays in effect and the round-tripped value mismatches — the test then reports `incorrect street value` rather than naming the unavailable locale.
+It also generates the system locales the SHP suite switches between (`en_US.iso88591`, `en_US.utf8`, `fr_FR.iso88591`, `ja_JP.eucjp`), using `locale-gen` on the Debian/Ubuntu images and `localedef` for the same four names on the RHEL-family `generic` one, and resets the generated SHP test data before that suite, because those tests create filesets with `IDF_CREATE_NEW` and a leftover from an earlier run fails a later one. The reset deletes `Providers/SHP/TestData` in the build area and copies the tree back from the FDO sources the build was configured against (the `CMAKE_HOME_DIRECTORY` entry in the build tree's `CMakeCache.txt`), so the suite always starts from the state a fresh build has. `TestData/clean`, the script the FDO sources ship, is only the fallback for when those sources cannot be located: it removes `*Generated.*`, `*.idx`, `schema.xml` and `Testing/`, but leaves `TestingSC/`, `InsertTest_default_values/` and the sidecars some tests create inside the shipped data directories behind. `InsertTests::insert_with_locale` calls `setlocale` without checking the result, so when a locale is missing the previous one stays in effect and the round-tripped value mismatches — the test then reports `incorrect street value` rather than naming the unavailable locale.
 
 The FDO Core suite's log doubles as a LeakSanitizer report, because Debug builds are ASan/LSan-instrumented. A suite whose tests all pass but which does report leaks exits non-zero (LeakSanitizer's only way of drawing attention to the report), so `run_fdo_tests.sh` reports it as a pass with the leak totals printed underneath, for example:
 
@@ -382,7 +421,7 @@ export NLSPATH=/tmp/work/build_area/fdo/nls/linux/en_US/%N
 - Run the binary from its own directory. Each unit test directory has a local `providers.xml`, which FDO reads from the **binary's** directory (`FdoRegistryUtility::GetFileName()` probes next to the executable, never the working directory), so a suite loads the provider it was built against. The GDAL and SHP suites are the exception: their local copy does not work and has to be deleted (`rm providers.xml`), which sends them to the installed registry; loading a provider from anywhere else fails with `CLNT_8_UNABLE_TO_LOAD_LIBRARY`.
 - Export `NLSPATH` pointing at the generated message catalogues in the build tree, exactly as `run_fdo_tests.sh`, `env_test.sh` and `env_test_thin.sh` do. Without it, tests that assert on error message text see the raw message symbol (for example `FDOSM_220`) instead of the resolved English text and fail — which is easy to misread as a regression from the change under test (in the OGR suite it is `TestCase_EvalQuotedIdentifier`, `TestCase_SelectBadReaderProperties` and `TestCase_SelectAggregateBadReaderProperties`).
 - The GDAL and SHP suites also need FDO installed at `/usr/local/fdo-4.2.0` (`cmake --build . --target install`).
-- SHP needs two extra things the runner does for you. Its locale test only works if the locales it switches between exist (`locale-gen en_US en_US.UTF-8 fr_FR ja_JP.EUC-JP`), and its tests create filesets under `Providers/SHP/TestData` and open them with `IDF_CREATE_NEW`, so leftovers from an earlier run fail the next one — delete that whole `TestData` tree in the build area and copy it back from the sources (`cp -a <fdo sources>/Providers/SHP/TestData Providers/SHP/`) rather than relying on `sh ../../TestData/clean`, which is the shipped script but only removes some of what a run leaves behind.
+- SHP needs two extra things the runner does for you. Its locale test only works if the locales it switches between exist (`locale-gen en_US en_US.UTF-8 fr_FR ja_JP.EUC-JP` on ubuntu; the same four names via `localedef` on generic), and its tests create filesets under `Providers/SHP/TestData` and open them with `IDF_CREATE_NEW`, so leftovers from an earlier run fail the next one — delete that whole `TestData` tree in the build area and copy it back from the sources (`cp -a <fdo sources>/Providers/SHP/TestData Providers/SHP/`) rather than relying on `sh ../../TestData/clean`, which is the shipped script but only removes some of what a run leaves behind.
 - The optional positional argument is a CppUnit registry name (`FdoConstraintsTest`, `FdoApplySchemaTest`, `DescribeSchemaTest`, ...); omit it to run everything. Arguments of the form `key=value` are exported as environment variables for the run.
 
 ### 4.4 The MapGuide rapid inner loop
@@ -395,7 +434,7 @@ export NLSPATH=/tmp/work/build_area/fdo/nls/linux/en_US/%N
 
 It does three things and nothing else:
 
-1. **Installs the FDO SDK the build tree was configured against.** The install lives in the container, not on the host, so a fresh interactive container does not have it — and a MapGuide build tree cannot build a single target without it. `ninja` stops immediately with `'/usr/local/fdo-4.2.0/lib64/libExpressionEngine.so', needed by 'Common/Stylization/libMgStylization-4.0.1.so', missing and no known rule to make it`. The SDK tarball is stamped into the install directory, so a rebuilt tarball (a fresh FDO build) is re-installed and an unchanged one is skipped. `atomic.h` is copied to `/usr/include/asm` only when its contents changed, because re-stamping it would rebuild every translation unit that includes it.
+1. **Installs the FDO SDK the build tree was configured against.** The install lives in the container, not on the host, so a fresh interactive container does not have it — and a MapGuide build tree cannot build a single target without it. (On `generic`, the persisted `/usr/local` prefix described in [4.1](#41-drop-into-the-build-container) usually already has it from the full build.) `ninja` stops immediately with `'/usr/local/fdo-4.2.0/lib64/libExpressionEngine.so', needed by 'Common/Stylization/libMgStylization-4.0.1.so', missing and no known rule to make it`. The SDK tarball is stamped into the install directory, so a rebuilt tarball (a fresh FDO build) is re-installed and an unchanged one is skipped. `atomic.h` is copied to `/usr/include/asm` only when its contents changed, because re-stamping it would rebuild every translation unit that includes it.
 2. **Builds `mgserver` and `MgUnitTesting` incrementally** — the server executable and the unit-test library. Everything under `Common/` and `Server/` is a dependency of one of them, and `ninja` re-runs CMake by itself when a `CMakeLists.txt` changes, so adding or removing a source file needs no extra step.
 3. **Reports how long it took.** A no-op run builds nothing (`ninja: no work to do`) and takes a second; editing `Common/Geometry/Geometry.cpp` costs a recompile plus the dependent relinks (~5s).
 
@@ -428,6 +467,22 @@ A session on a host that has already run a full build:
 ```
 
 Add `--debug` to `build_thin.sh` to iterate on the ASan/LSan-instrumented tree instead. Debug and Release are separate containers and separate build trees — never install or copy a library between them.
+
+The `generic` equivalents differ only in the host-side commands; once inside the container the loop is identical:
+
+```
+# once: build FDO, build MapGuide, then drop into the container
+./build_thin.sh --target fdo --distro generic --cpu x64
+./build_thin.sh --target mapguide --distro generic --cpu x64
+./build_thin.sh --target mapguide --distro generic --cpu x64 --interactive
+
+# inside the container, after each edit
+/tmp/work/scripts/build_mapguide_incremental.sh
+/tmp/work/scripts/run_mapguide_tests.sh --log-path /tmp/work/artifacts/test-logs \
+    --mapguide-build-dir /tmp/work/build_area/mapguide --component RenderingService
+```
+
+`build_mapguide_incremental.sh` restores the two things the generic images do not provide (ninja from `sdks/tools/ninja`, and `atomic.h`); everything else comes from the persisted `/usr/local` and `/opt` prefixes.
 
 #### Selecting MapGuide suites
 

@@ -289,6 +289,21 @@ echo "NLSPATH: $NLSPATH${NLSPATH_DEFAULTED:+ (defaulted by this script)}"
 
 # Some suites (GDAL, SHP) just cannot be run from their built location, so they need FDO to be at its
 # installed location
+# A generic tree links thirdparty libraries installed under /usr/local, which build_thin.sh now
+# persists on the host. A tree built before that (or one whose prefix was deleted) cannot link until
+# the full build repopulates it.
+zlib_lib=$(sed -n 's/^ZLIB_LIBRARY_RELEASE:FILEPATH=//p' CMakeCache.txt 2>/dev/null)
+case "$zlib_lib" in
+    /usr/local/*)
+        if [ ! -f "$zlib_lib" ]; then
+            echo "FATAL: this FDO tree links the generic thirdparty prefix under /usr/local, but it is empty"
+            echo "Run the full generic build once to populate it, then retry:"
+            echo "    ./build_thin.sh --target fdo --distro generic --cpu x64"
+            exit 1
+        fi
+        ;;
+esac
+"$SCRIPT_DIR/ensure_ninja.sh" || exit 1
 INSTALL_START=$SECONDS
 cmake --build . --target install
 echo "FDO install completed in $(format_elapsed $((SECONDS - INSTALL_START)))"
@@ -297,9 +312,19 @@ echo "FDO install completed in $(format_elapsed $((SECONDS - INSTALL_START)))"
 # it switches to with setlocale() has to exist: en_US.iso88591, en_US.utf8, fr_FR.iso88591 and
 # ja_JP.eucjp. Debian's locale-gen spells the ISO-8859-1 variants without a codeset suffix (en_US,
 # fr_FR), and only ja_JP.EUC-JP used to be generated, which left the fr_FR.iso88591 case -- the only
-# one using a non-ASCII value -- failing.
-locale-gen en_US en_US.UTF-8 fr_FR ja_JP.EUC-JP
-update-locale
+# one using a non-ASCII value -- failing. The generic (RHEL-family) images have localedef but no
+# locale-gen, so generate the same four names directly there.
+if command -v locale-gen >/dev/null 2>&1; then
+    locale-gen en_US en_US.UTF-8 fr_FR ja_JP.EUC-JP
+    update-locale
+elif command -v localedef >/dev/null 2>&1; then
+    localedef -i en_US -f ISO-8859-1 en_US.iso88591 2>/dev/null || true
+    localedef -i en_US -f UTF-8 en_US.utf8 2>/dev/null || true
+    localedef -i fr_FR -f ISO-8859-1 fr_FR.iso88591 2>/dev/null || true
+    localedef -i ja_JP -f EUC-JP ja_JP.eucjp 2>/dev/null || true
+else
+    echo "WARNING: neither locale-gen nor localedef is available; the SHP locale test will fail"
+fi
 
 # FDO's narrow (char) ODBC path emits UTF-8, and unixODBC converts that narrow SQL to wide using
 # LC_CTYPE. A C program starts in the "C" locale no matter what the environment says, so the suites

@@ -23,6 +23,14 @@ test_fdo_env()
     ccache_dir="$PWD/caches/${cpu}/$BUILD_CONF/fdo/${distro}/.ccache"
     # The FDO install step links the Oracle provider against the client libraries here
     sdks_dir="$PWD/sdks"
+    # A generic tree links the bundled thirdparty libraries installed under /usr/local by the
+    # full build. That prefix is persisted on the host by build_thin.sh; mount the same one so
+    # the one-shot test container can run `cmake --build . --target install`.
+    if [ "$distro" = "generic" ]; then
+        usr_local_dir="$PWD/build_area/$cpu/$BUILD_CONF/$distro/fdo_usr_local"
+        mkdir -p "$usr_local_dir"
+        DOCKER_RUN_EX_ARGS="$DOCKER_RUN_EX_ARGS -v $usr_local_dir:/usr/local${DOCKER_VOLUME_OPT}"
+    fi
     log_path=$ROOT/logs/test/$container_name
     # podman will not create a missing bind mount source for us
     mkdir -p "${log_path}"
@@ -62,6 +70,14 @@ test_mapguide_env()
     log_path=$ROOT/logs/test/$container_name
     # podman will not create a missing bind mount source for us
     mkdir -p "${log_path}" "$ccache_dir"
+    # Persisted thirdparty/product prefixes for generic, exactly as build_thin.sh mounts them.
+    if [ "$distro" = "generic" ]; then
+        usr_local_dir="$PWD/build_area/$cpu/$BUILD_CONF/$distro/mapguide_usr_local"
+        opt_dir="$PWD/build_area/$cpu/$BUILD_CONF/$distro/mapguide_opt"
+        mkdir -p "$usr_local_dir" "$opt_dir"
+        DOCKER_RUN_EX_ARGS="$DOCKER_RUN_EX_ARGS -v $usr_local_dir:/usr/local${DOCKER_VOLUME_OPT}"
+        DOCKER_RUN_EX_ARGS="$DOCKER_RUN_EX_ARGS -v $opt_dir:/opt${DOCKER_VOLUME_OPT}"
+    fi
     echo "Running MapGuide tests within container: ${container_name}"
     if [ "$INTERACTIVE" == "1" ];
     then

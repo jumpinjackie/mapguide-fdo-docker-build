@@ -70,6 +70,15 @@ build_fdo_thin()
         ccache_dir="$PWD/caches/${cpu}/$build_config/fdo/${distro_label}/.ccache"
         # Ensure ccache directory exists on host before mounting (podman/docker may error if missing)
         mkdir -p "$ccache_dir"
+        # The generic build installs its bundled thirdparty libraries into /usr/local inside the
+        # build container. Persist that prefix on the host so a fresh interactive container (and
+        # the one-shot test containers) see the same dependencies the build tree was configured
+        # against; otherwise the incremental loop cannot link a single target there.
+        if [ "$distro" = "generic" ]; then
+            usr_local_dir="$PWD/build_area/$cpu/$build_config/$distro_label/fdo_usr_local"
+            mkdir -p "$usr_local_dir"
+            DOCKER_RUN_EX_ARGS="$DOCKER_RUN_EX_ARGS -v $usr_local_dir:/usr/local${DOCKER_VOLUME_OPT}"
+        fi
         container_name="fdo_${distro_label}_develop_thin_${cpu}"
 
         echo "Using image: ${container_name}"
@@ -138,6 +147,16 @@ build_mapguide_thin()
         ccache_dir="$PWD/caches/${cpu}/$build_config/mapguide/${distro_label}/.ccache"
         # Ensure ccache directory exists on host before mounting (podman/docker may error if missing)
         mkdir -p "$ccache_dir"
+        # As for FDO, but the generic MapGuide build also installs its pinned JDK and ant under
+        # /opt. Persist both prefixes so a fresh container can build and test without redoing the
+        # full build's thirdparty setup.
+        if [ "$distro" = "generic" ]; then
+            usr_local_dir="$PWD/build_area/$cpu/$build_config/$distro_label/mapguide_usr_local"
+            opt_dir="$PWD/build_area/$cpu/$build_config/$distro_label/mapguide_opt"
+            mkdir -p "$usr_local_dir" "$opt_dir"
+            DOCKER_RUN_EX_ARGS="$DOCKER_RUN_EX_ARGS -v $usr_local_dir:/usr/local${DOCKER_VOLUME_OPT}"
+            DOCKER_RUN_EX_ARGS="$DOCKER_RUN_EX_ARGS -v $opt_dir:/opt${DOCKER_VOLUME_OPT}"
+        fi
         patches_dir="$PWD/patches"
         sdks_dir="$PWD/sdks"
         download_tmp_dir="$sdks_dir/container_download/mapguide/$distro_label"

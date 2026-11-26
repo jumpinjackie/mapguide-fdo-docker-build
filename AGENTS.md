@@ -159,13 +159,23 @@ The container already has the mounts at their `/tmp/work/...` paths, the engine'
 settings applied, a warm ccache at `/tmp/ccache`, and often FDO already installed under
 `/usr/local/fdo-4.2.0` — so no `--userns=keep-id --user 0`, no `:z`, and no re-install.
 
-A container that has already run a build has FDO installed; a **new** one does not, and that is the one
-piece of container state a MapGuide build cannot do without — the build tree fails at once with
+A container that has already run a build has FDO installed; a **new** ubuntu container does not, and
+that is the one piece of container state a MapGuide build cannot do without — the build tree fails at
+once with
 `'/usr/local/fdo-4.2.0/lib64/libExpressionEngine.so', needed by ..., missing and no known rule to
 make it`. `/tmp/work/scripts/build_mapguide_incremental.sh` installs it (idempotently, stamped
 against the SDK tarball) before building, and `run_mapguide_tests.sh` does the same via its
 `--prepare`. Do not "fix" this by rebuilding the whole tree with `build_mapguide.sh`, and do not
 copy an installed FDO between containers.
+
+The `generic` target is different because its images ship no system third-party libraries: the full
+build compiles them into the container's `/usr/local` (and extracts its pinned JDK and ant under
+`/opt`). `build_thin.sh` and `env_test_thin.sh` therefore bind those two prefixes to
+`build_area/<cpu>/<config>/generic/<target>_{usr_local,opt}`, so a new generic container does keep
+the dependencies, the FDO/MapGuide installs and the SWIG build. Do not delete that directory while a
+build tree is live; deleting it makes the next generic build recreate the bundled dependencies.
+`atomic.h` and ninja are the parts that remain container-local, and
+`build_mapguide_incremental.sh`/`ensure_ninja.sh` restore them.
 
 Three things to keep in mind:
 
@@ -179,10 +189,12 @@ Three things to keep in mind:
   `build_area/oem/<name>` and builds that copy, so the incremental loop has to be handed the file
   explicitly — copy it into the matching `build_area/oem/<name>` path and `make` there before the
   MapGuide build, or the change silently does nothing and a fix looks like it had no effect.
-- Container state is not precious. If you change something other than the source tree (installed
+- Container state is mostly not precious. If you change something other than the source tree (installed
   FDO, files inside the container, environment variables), that is no big deal — the container is
-  disposable and can be killed and recreated in its place. Do not let caution about its state push
-  you into spinning up a parallel one-shot container, or into skipping validation.
+  disposable and can be killed and recreated in its place. (A `generic` container's `/usr/local` and
+  `/opt` are host-mounted, but the full build recreates them if they are lost.) Do not let caution
+  about its state push you into spinning up a parallel one-shot container, or into skipping
+  validation.
 - Stopping the host-side command does **not** stop what it started in the container: a killed
   `$DOCKER_CMD exec ... ./UnitTest...` usually leaves the suite running, creating and dropping
   datastores behind you. Before trusting a fixture state, or a "clean" run you just started, check

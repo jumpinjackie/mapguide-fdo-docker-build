@@ -87,3 +87,23 @@ Debug (`--debug`) build tree, 16-core host, warm ccache:
 
 The slowest single suites are `TileService` (101s), `FeatureService` (66s) and `CoordinateSystem`
 (37s), which is what `--component` exists for.
+
+## The generic distro
+
+The loop above was developed against ubuntu, whose third-party libraries are packages baked into the
+`develop_thin` image. `generic` is different: its images deliberately ship no system third-party
+libraries, so the full build compiles them into `/usr/local` (and extracts its pinned JDK and ant
+under `/opt`) inside the build container. Because those paths are container-local, a fresh generic
+interactive container could not link a single target even after the FDO SDK was installed.
+
+The fix is to persist those prefixes. `build_thin.sh` and `env_test_thin.sh` bind the container's
+`/usr/local` and `/opt` to `build_area/<cpu>/<config>/generic/<target>_{usr_local,opt}`, so the full
+build's dependency installs are available to every later container. Two things cannot be persisted
+that way and are restored on demand: `atomic.h` is copied by `build_mapguide_incremental.sh` (and by
+`run_mapguide_tests.sh` before it builds the web tier itself), and ninja is copied from
+`sdks/tools/ninja` by `ensure_ninja.sh` (the generic images do not install it; their full builds
+copy it the same way). `run_fdo_tests.sh` also falls back to `localedef` when the image has no
+`locale-gen`, which is what the SHP locale fixtures need on `generic`.
+
+Once inside the container the commands are identical to the ubuntu ones; only the host-side
+`--distro`/`--tag` arguments differ (`--distro generic`, no `--tag`).
