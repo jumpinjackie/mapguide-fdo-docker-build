@@ -189,8 +189,7 @@ while [ $# -gt 0 ]; do    # Until you run out of parameters...
             echo "  --with-tomcat [Enable Tomcat]"
             echo "  --no-service-install [Skip service installation]"
             echo "  --no-mgserver-start [Do not start mgserver after installation]"
-            # Doesn't work atm, don't advertise
-            #echo "  --no-tomcat-start [Do not start tomcat after installation]"
+            echo "  --no-tomcat-start [Do not start tomcat after installation]"
             echo "  --no-httpd-start [Do not start httpd after installation]"
             echo "  --server-ip [Server IP, default: $DEFAULT_SERVER_IP]"
             echo "  --admin-port [Admin Server Port, default: $DEFAULT_ADMIN_PORT]"
@@ -951,6 +950,52 @@ set_font_directories()
     sed -i "s#^\([[:space:]]*LinuxFontDirectories[[:space:]]*=[[:space:]]*\).*#\1${escaped}#" "$serverconfig"
 }
 
+# The installer may run on a systemd distro (Ubuntu, Fedora, RHEL, Arch, openSUSE) or on a host or
+# container without systemd (the generic installer is distro-agnostic). Prefer native systemd units
+# so the daemons are supervised and start at boot; fall back to the SysV scripts otherwise. The
+# Ubuntu installer uses the same detection because its smoke test runs the .run in a container,
+# where systemd is not PID 1.
+have_systemd()
+{
+    [ -d /run/systemd/system ] && command -v systemctl > /dev/null 2>&1
+}
+
+# Service registration/creation is skipped by --no-service-install in both the systemd and SysV
+# paths. The flag is independent of --headless, as its help text says.
+services_install_enabled()
+{
+    [ "$NO_SERVICE_INSTALL" != "1" ]
+}
+
+# $1 = service name, $2 = start priority, $3 = kill priority
+register_sysv_service()
+{
+    if command -v update-rc.d > /dev/null 2>&1; then
+        update-rc.d "$1" defaults "$2" "$3" || echo "[config]: WARNING - update-rc.d could not register $1"
+    elif command -v chkconfig > /dev/null 2>&1; then
+        chkconfig --add "$1" || echo "[config]: WARNING - chkconfig could not register $1"
+        chkconfig "$1" on 2> /dev/null || true
+    else
+        echo "[config]: WARNING - neither update-rc.d nor chkconfig is available; $1 will not start at boot"
+    fi
+}
+
+# $1 = service name
+start_service()
+{
+    if have_systemd; then
+        if [ -f "/etc/systemd/system/$1.service" ]; then
+            systemctl start "$1.service"
+        else
+            echo "[install]: WARNING - $1.service not found"
+        fi
+    elif [ -e "/etc/init.d/$1" ]; then
+        "/etc/init.d/$1" start
+    else
+        echo "[install]: WARNING - $1 service entry not found"
+    fi
+}
+
 post_install()
 {
     # Every setting below is edited in the installed tree, so an install that produced none would
@@ -1020,53 +1065,146 @@ EOF
         echo "[config]: Some web application behaviour may not work properly"
     fi
 
-    if [ "$HEADLESS" = "1" ] && [ "$NO_SERVICE_INSTALL" = "1" ];
+    if ! services_install_enabled;
     then
-        echo "[config]: Skipping service registration as --headless and --no-service-install specified"
+        echo "[config]: Skipping service registration as --no-service-install specified"
+    elif have_systemd; then
+        echo "[config]: Registering systemd services"
+        mkdir -p /etc/systemd/system
+
+        cat << EOF > /etc/systemd/system/mapguide.service
+[Unit]
+Description=MapGuide Server
+After=network.target
+
+[Service]
+Type=forking
+UMask=0022
+PIDFile=/var/lock/mgserver/mgserverd.lock
+ExecStart=${MG_INST}/server/bin/mgserverd.sh
+ExecStop=${MG_INST}/server/bin/mapguidectl stop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+        cat << EOF > /etc/systemd/system/apache-mapguide.service
+[Unit]
+Description=Apache HTTP Server (MapGuide)
+After=network.target mapguide.service
+
+[Service]
+Type=forking
+UMask=0022
+PIDFile=${MG_INST}/webserverextensions/apache2/logs/httpd.pid
+ExecStart=${MG_INST}/webserverextensions/apache2/bin/apachectl start
+ExecStop=${MG_INST}/webserverextensions/apache2/bin/apachectl stop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+        if [ "${HAVE_TOMCAT}" = "1" ]; then
+            cat << EOF > /etc/systemd/system/tomcat-mapguide.service
+[Unit]
+Description=Tomcat servlet engine (MapGuide)
+After=network.target
+
+[Service]
+Type=forking
+UMask=0022
+Environment=CATALINA_PID=${MG_INST}/webserverextensions/tomcat/temp/tomcat.pid
+PIDFile=${MG_INST}/webserverextensions/tomcat/temp/tomcat.pid
+ExecStart=${MG_INST}/webserverextensions/tomcat/bin/startup.sh
+ExecStop=${MG_INST}/webserverextensions/tomcat/bin/shutdown.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        else
+            # A previous install may have enabled Tomcat; do not leave it starting at boot.
+            if [ -f /etc/systemd/system/tomcat-mapguide.service ]; then
+                systemctl disable tomcat-mapguide.service || true
+                rm -f /etc/systemd/system/tomcat-mapguide.service
+            fi
+        fi
+
+        systemctl daemon-reload || echo "[config]: WARNING - systemctl daemon-reload failed"
+        systemctl enable mapguide.service apache-mapguide.service || echo "[config]: WARNING - could not enable mapguide/apache-mapguide services"
+        if [ "${HAVE_TOMCAT}" = "1" ]; then
+            systemctl enable tomcat-mapguide.service || echo "[config]: WARNING - could not enable tomcat-mapguide.service"
+        fi
     else
-        echo "[config]: Registering Services"
+        echo "[config]: Registering SysV services"
         mkdir -p /etc/init.d
-        ln -s ${MG_INST}/server/bin/mapguidectl /etc/init.d/mapguide
-        ln -s ${MG_INST}/webserverextensions/apache2/bin/apachectl /etc/init.d/apache-mapguide
-        #update-rc.d mapguide defaults 35 65
-        #update-rc.d apache-mapguide defaults 30 70
+        ln -sf ${MG_INST}/server/bin/mapguidectl /etc/init.d/mapguide
+        # apachectl is a control script, not an init script: it carries no LSB/chkconfig header, so
+        # update-rc.d and chkconfig cannot register a symlink to it. Wrap it in one that does.
+        cat << EOF > /etc/init.d/apache-mapguide
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          apache-mapguide
+# Required-Start:    \$network \$remote_fs
+# Required-Stop:     \$network \$remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Apache HTTP Server for MapGuide
+### END INIT INFO
+# chkconfig: 345 30 70
+# description: Apache HTTP Server for MapGuide
+# processname: httpd
+
+exec "${MG_INST}/webserverextensions/apache2/bin/apachectl" "\$@"
+EOF
+        chmod +x /etc/init.d/apache-mapguide
+        register_sysv_service mapguide 35 65
+        register_sysv_service apache-mapguide 30 70
     fi
     
-    if [ "$HEADLESS" = "1" ] && [ "$NO_HTTPD_START" = "1" ];
+    if [ "$NO_HTTPD_START" = "1" ];
     then
-        echo "[install]: Skipping httpd auto-start as --headless and --no-httpd-start specified"
+        echo "[install]: Skipping httpd auto-start as --no-httpd-start specified"
+    elif ! services_install_enabled; then
+        echo "[install]: Skipping httpd auto-start as --no-service-install specified"
     else
-        if [ -e "/etc/init.d/apache-mapguide" ]; 
-        then
-            echo "[install]: Starting httpd"
-            /etc/init.d/apache-mapguide start
-        else
-            echo "[install]: WARNING - apache-mapguide service entry not found"
-        fi
+        echo "[install]: Starting httpd"
+        start_service apache-mapguide
     fi
-    if [ "$HEADLESS" = "1" ] && [ "$NO_MGSERVER_START" = "1" ];
+    if [ "$NO_MGSERVER_START" = "1" ];
     then
-        echo "[install]: Skipping mgserver auto-start as --headless and --no-mgserver-start specified"
+        echo "[install]: Skipping mgserver auto-start as --no-mgserver-start specified"
+    elif ! services_install_enabled; then
+        echo "[install]: Skipping mgserver auto-start as --no-service-install specified"
     else
-        if [ -e "/etc/init.d/mapguide" ]; 
-        then
-            echo "[install]: Starting mgserver"
-            /etc/init.d/mapguide start
-        else
-            echo "[install]: WARNING - mgserver service entry not found"
-        fi
+        echo "[install]: Starting mgserver"
+        start_service mapguide
     fi
     if [ "$HAVE_TOMCAT" = "0" ];
     then
         echo "[install]: Skipping tomcat auto-start"
     else
-        echo "[install]: Tomcat service script"
-        cat << EOF > /etc/init.d/tomcat-mapguide
+        if services_install_enabled; then
+            echo "[install]: Tomcat service script"
+            cat << EOF > /etc/init.d/tomcat-mapguide
 #!/bin/bash
 # 
 # tomcat
 #
-# chkconfig: 35
+### BEGIN INIT INFO
+# Provides:          tomcat-mapguide
+# Required-Start:    \$network \$remote_fs
+# Required-Stop:     \$network \$remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Tomcat servlet engine for MapGuide
+### END INIT INFO
+# chkconfig: 345 30 70
 # description: Start up the Tomcat servlet engine.
 # processname: tomcat
 
@@ -1096,16 +1234,33 @@ esac
 
 exit \$RETVAL
 EOF
-        chmod +x /etc/init.d/tomcat-mapguide
-        if [ "$HEADLESS" = "1" ] && [ "$NO_TOMCAT_START" = "1" ];
-        then
-            echo "[install]: Skipping tomcat auto-start as --headless and --no-tomcat-start specified"
+            chmod +x /etc/init.d/tomcat-mapguide
+            if ! have_systemd; then
+                register_sysv_service tomcat-mapguide 30 70
+            fi
         else
+            echo "[install]: Skipping tomcat service script as --no-service-install specified"
+        fi
+        if [ "$NO_TOMCAT_START" = "1" ];
+        then
+            echo "[install]: Skipping tomcat auto-start as --no-tomcat-start specified"
+        elif ! services_install_enabled; then
+            echo "[install]: Skipping tomcat auto-start as --no-service-install specified"
+        elif have_systemd; then
+            if [ -f /etc/systemd/system/tomcat-mapguide.service ]; then
+                echo "[install]: Starting tomcat"
+                systemctl start tomcat-mapguide.service
+            else
+                echo "[install]: WARNING - tomcat-mapguide.service not found"
+            fi
+        elif [ -e /etc/init.d/tomcat-mapguide ]; then
             # FIXME: Tomcat doesn't want to start from within this 
             # script (ps -A does not show a running java process afterwards) 
             # but starts fine without problems afterwards???
             echo "You can start tomcat by running: "
             echo "/etc/init.d/tomcat-mapguide start"
+        else
+            echo "[install]: WARNING - tomcat-mapguide service entry not found"
         fi
     fi
     echo "DONE!"
