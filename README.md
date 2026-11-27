@@ -350,12 +350,17 @@ Pass any of the following to `run_fdo_tests.sh` to enable the optional suites:
 | `--with-odbc-sqlserver [init file]` | ODBC SQL Server fixtures (`UnitTestOdbc initfiletest=<file> OdbcSqlServerTests`); the init file defaults to the shipped `OdbcSqlServerInit.txt` |
 | `--with-odbc-access` | ODBC Access fixtures against mdbtools (`UnitTestOdbc OdbcAccessTests`, with the driver's own leaks suppressed by `templates/scripts/container/lsan/odbc-mdbtools.supp`) |
 | `--with-oracle` | King Oracle (`UnitTest`) |
-| `--with-wms` | WMS |
-| `--with-wfs` | WFS |
+| `--with-wms [--wms-services-file <file>]` | WMS, with an optional service list for `WmsServiceTests` |
+| `--with-wfs [--wfs-services-file <file>]` | WFS, with an optional service list for `WfsServiceTests` |
 
 The `*-init` suites only run when the supplied file exists, so simply omit the flag to skip them.
 
-`--with-wms` and `--with-wfs` are off by default: they query live public OGC services over the network and assert against the shape of those services, so a service that has changed on the provider's side fails them.
+`--with-wms` and `--with-wfs` are off by default: the suites still contain fixtures built
+around hard-coded public OGC endpoints and assert against the shape of those services, so a
+service that has changed on the provider's side fails them. The *service-list* fixtures
+(`WmsServiceTests`, `WfsServiceTests`) are the data-driven exception — see
+[Service lists for the WFS/WMS fixtures](#service-lists-for-the-wfswms-fixtures) — but turning
+the suites on still runs everything else in them.
 
 The FDO Core, SDF, SQLite, OGR, GDAL and SHP suites always run by default. Skip any of them individually, or all of them at once, with:
 
@@ -404,9 +409,65 @@ fixtures:
 The one suite that command leaves out is `--with-odbc-init`, which needs an ODBC datastore's own init
 file — none ships, so it only runs against a configuration you have prepared.
 
-The PostGIS, MySQL, SQL Server and King Oracle suites need the `dbs` compose stack running first, as does the ODBC SQL Server suite (`--with-odbc-sqlserver`, whose init file defaults to the shipped `OdbcSqlServerInit.txt` pointing at `mssql_cs`; give it a path, as above, to run against a different server). The ODBC Access suite runs on Linux against the mdbtools driver (`--with-odbc-access`; the Ubuntu develop image installs `odbc-mdbtools`, and no DSN is needed). The Excel/dBase/Text ODBC fixtures still need drivers that only exist on Windows, so `--with-odbc-init <file>` is for a configuration you have prepared yourself. WMS and WFS need outbound network access to the public OGC services they test against. `--with-sqlserver-perf` runs the SQL Server suite with `FDO_SQS_PERF=1`, which opts into the provider's memoised `SQLDescribeParam()` and cached database-object catalog; over four SQL Server fixtures that cut `SQLDescribeParam` calls by ~73% and wall-clock time from 82 s to 34 s, with every fixture still `OK` and no change in the LSan record count. See [docs/sqlserver-spatial-linux-support.md](./docs/sqlserver-spatial-linux-support.md#the-fdo_sqs_perf1-opt-in-measured).
+The PostGIS, MySQL, SQL Server and King Oracle suites need the `dbs` compose stack running first, as does the ODBC SQL Server suite (`--with-odbc-sqlserver`, whose init file defaults to the shipped `OdbcSqlServerInit.txt` pointing at `mssql_cs`; give it a path, as above, to run against a different server). The ODBC Access suite runs on Linux against the mdbtools driver (`--with-odbc-access`; the Ubuntu develop image installs `odbc-mdbtools`, and no DSN is needed). The Excel/dBase/Text ODBC fixtures still need drivers that only exist on Windows, so `--with-odbc-init <file>` is for a configuration you have prepared yourself. WMS and WFS need outbound network access to the public OGC services their hard-coded fixtures test against; the data-driven `WmsServiceTests`/`WfsServiceTests` fixtures need none until a service list names one (see [Service lists for the WFS/WMS fixtures](#service-lists-for-the-wfswms-fixtures)). `--with-sqlserver-perf` runs the SQL Server suite with `FDO_SQS_PERF=1`, which opts into the provider's memoised `SQLDescribeParam()` and cached database-object catalog; over four SQL Server fixtures that cut `SQLDescribeParam` calls by ~73% and wall-clock time from 82 s to 34 s, with every fixture still `OK` and no change in the LSan record count. See [docs/sqlserver-spatial-linux-support.md](./docs/sqlserver-spatial-linux-support.md#the-fdo_sqs_perf1-opt-in-measured).
 
 These are derived from the reference copies in the FDO source tree at `fdo/Providers/GenericRdbms/Src/UnitTest/`; only edit the SVN copies if you need a different configuration. The `service=` entry is the database host (`[dbname@]host:port`).
+
+#### Service lists for the WFS/WMS fixtures
+
+`WmsServiceTests` and `WfsServiceTests` are driven by an optional list of services rather than
+by endpoints compiled into the test, so an endpoint that goes offline is a configuration change
+instead of a source change (FDO ticket 1027):
+
+| Fixture | Runner flag | Default list |
+|---|---|---|
+| `WmsServiceTests` | `--with-wms` | `templates/scripts/container/WmsServices.txt` |
+| `WfsServiceTests` | `--with-wfs` | `templates/scripts/container/WfsServices.txt` |
+
+The runner passes the list to the suite as `servicesfile=<absolute path>`, the harness-root file
+(`/tmp/work/scripts/WmsServices.txt` in the build container, `/scripts/...` in the `env_test*`
+containers) — there is no copy into the build tree and no build step involved. Override the path
+with `--wms-services-file <file>` / `--wfs-services-file <file>` to point at a list of your own,
+which is preferable to editing the shipped template. Both templates ship comments-only, so with
+the defaults both fixtures report `SKIPPED` and pass without a network request; a missing list
+file skips the same way. The list argument configures only that fixture — it does not suppress,
+disable or mask the rest of the WFS/WMS executable, whose other fixtures still run their own
+hard-coded endpoints.
+
+The format is one or more numbered groups of `service<N>_<property>=<value>`:
+
+```
+service1_name=MapServer demo WMS
+service1_url=https://demo.mapserver.org/cgi-bin/wms?service=WMS&version=1.1.1
+service1_classes=1
+service1_imagexsize=200
+```
+
+`service<N>_url` is required; `<N>` is any number above zero and groups may be in any order with
+gaps. WFS also takes `_name`, `_classes` and `_spatialcontexts`; WMS takes `_name`, `_class`,
+`_classes`, `_spatialcontexts`, `_imagexsize` and `_imageysize` (default 100 x 100). A count is an
+expectation, and when it is omitted the corresponding check accepts any positive count. A value
+runs to the end of the line, so a query string keeps its `=` and `&` unquoted; blank lines and
+lines starting with `#` are ignored. An unreadable line prints a warning naming its number and is
+skipped, and an entry without a `url` is dropped.
+
+Each WFS service is checked with `Open`, `DescribeSchema` (exactly one schema),
+`GetSchemaNames`, `GetClassNames` and `GetSpatialContexts`; each WMS service with `Open`,
+`DescribeSchema`, `GetSpatialContexts` and a `GetMap` read of one layer. To run one fixture on its
+own against a list, use the registry name with the same argument the runner builds:
+
+```
+cd /tmp/work/build_area/fdo/Providers/WFS/Src/UnitTest
+export NLSPATH=/tmp/work/build_area/fdo/nls/linux/en_US/%N
+./UnitTest WfsServiceTests "servicesfile=/tmp/work/scripts/WfsServices.txt"
+
+cd /tmp/work/build_area/fdo/Providers/WMS/Src/UnitTest
+./UnitTest WmsServiceTests "servicesfile=/tmp/work/scripts/WmsServices.txt"
+```
+
+With the shipped comments-only lists both print `SKIPPED: no WFS/WMS service list` (or
+`defines no services`) and exit `OK`. Do not use `initfiletest` for these lists — that name is for
+the database-backed GenericRdbms fixtures.
 
 #### Running a single test binary
 

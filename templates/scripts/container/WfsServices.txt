@@ -1,0 +1,36 @@
+# WfsServices.txt - optional service list for the WFS unit tests (WfsServiceTests).
+#
+# run_fdo_tests.sh --with-wfs passes this file to the suite as
+# servicesfile=<this file>, alongside the ordinary WFS fixtures, which still run
+# and still contact the endpoints hard-coded in their own sources.
+#
+# The list is optional and this template is comments-only on purpose: the
+# WfsServiceTests fixture reports SKIPPED, without contacting a server, when it
+# names no service. Add or uncomment an entry below to run the connectivity and
+# schema checks against a real endpoint; nothing else in the WFS suite depends
+# on this file. Prefer a private copy over editing this one:
+#
+#   run_fdo_tests.sh ... --with-wfs --wfs-services-file /tmp/work/artifacts/my-wfs.txt
+#
+# One numbered group per service. service<N>_url is required and <N> is any
+# number above zero; groups may be written in any order and the numbering may
+# have gaps. Blank lines and lines whose first character is '#' are ignored,
+# and a value runs to the end of the line, so a query string keeps its '=' and
+# '&' unquoted. A key that is not understood, and a line without '=', prints a
+# warning and is ignored.
+#
+#   service<N>_name             label for the test output                 (optional)
+#   service<N>_url              WFS capabilities endpoint                 (required)
+#   service<N>_classes          expected number of feature classes        (optional;
+#                               any count above zero is accepted when it is not stated)
+#   service<N>_spatialcontexts  expected number of spatial contexts       (optional;
+#                               any count above zero is accepted when it is not stated)
+#
+# Each service is checked with Open, DescribeSchema (exactly one schema),
+# GetSchemaNames, GetClassNames and GetSpatialContexts.
+#
+# Example:
+#
+# service1_name=MapServer demo WFS
+# service1_url=https://demo.mapserver.org/cgi-bin/wfs?service=WFS&version=1.1.0
+# service1_classes=1

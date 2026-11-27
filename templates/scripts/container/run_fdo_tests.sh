@@ -20,6 +20,13 @@ TEST_LOG_PATH=$(pwd)
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ODBC_SQLSERVER_INIT="$SCRIPT_DIR/test_init/OdbcSqlServerInit.txt"
 ODBC_ACCESS_LSAN_SUPP="$SCRIPT_DIR/lsan/odbc-mdbtools.supp"
+# Optional service lists for the WfsServiceTests/WmsServiceTests fixtures. They ship
+# comments-only, so those fixtures report SKIPPED until a list names a service. The
+# paths are passed to the suite as-is (no copy into the build tree), so they resolve
+# both in the build container (/tmp/work/scripts) and in the env_test* one-shots
+# (/scripts).
+WFS_SERVICES_FILE="$SCRIPT_DIR/WfsServices.txt"
+WMS_SERVICES_FILE="$SCRIPT_DIR/WmsServices.txt"
 
 TEST_SUITE_NAME=
 TEST_SUITE_START=$SECONDS
@@ -116,6 +123,14 @@ while [ $# -gt 0 ]; do    # Until you run out of parameters...
         --with-wfs)
             TEST_WFS=1
             ;;
+        --wfs-services-file)
+            WFS_SERVICES_FILE="$2"
+            shift
+            ;;
+        --wms-services-file)
+            WMS_SERVICES_FILE="$2"
+            shift
+            ;;
         --with-odbc-init)
             TEST_ODBC="$2"
             shift
@@ -202,6 +217,10 @@ while [ $# -gt 0 ]; do    # Until you run out of parameters...
             echo "  --log-path [Unit Test log path]"
             echo "  --with-wms [Run WMS Tests]"
             echo "  --with-wfs [Run WFS Tests]"
+            echo "  --wms-services-file [service list for WmsServiceTests]"
+            echo "                     (default: templates/scripts/container/WmsServices.txt, comments-only)"
+            echo "  --wfs-services-file [service list for WfsServiceTests]"
+            echo "                     (default: templates/scripts/container/WfsServices.txt, comments-only)"
             echo "  --with-oracle [Run Oracle Tests]"
             echo "  --with-odbc-init [Run ODBC Tests against provided init file]"
             echo "  --with-odbc-sqlserver [init file] [Run the ODBC provider's SQL Server suite (OdbcSqlServerTests)]"
@@ -239,6 +258,10 @@ done
 [ -n "$TEST_SQLSERVER" ] && [ ! -f "$TEST_SQLSERVER" ] && echo "WARNING: SQL Server Spatial init file not found: $TEST_SQLSERVER (suite will be skipped)"
 [ "$TEST_ODBC_SQLSERVER" == "1" ] && [ ! -f "$ODBC_SQLSERVER_INIT" ] && echo "WARNING: ODBC SQL Server init file not found: $ODBC_SQLSERVER_INIT (suite will fail)"
 [ "$TEST_ODBC_ACCESS" == "1" ] && [ ! -f "$ODBC_ACCESS_LSAN_SUPP" ] && echo "WARNING: mdb-tools leak suppressions not found: $ODBC_ACCESS_LSAN_SUPP (mdbtools' own leaks will be reported)"
+# A missing service list is not an error: the fixture skips. Warn anyway, so a mistyped
+# override path is not mistaken for a list that simply names no services.
+[ ! -f "$WFS_SERVICES_FILE" ] && echo "WARNING: WFS service list not found: $WFS_SERVICES_FILE (WfsServiceTests will report SKIPPED)"
+[ ! -f "$WMS_SERVICES_FILE" ] && echo "WARNING: WMS service list not found: $WMS_SERVICES_FILE (WmsServiceTests will report SKIPPED)"
 
 # Bail out early if nothing is selected, otherwise the run would silently do nothing
 SELECTED_SUITES=0
@@ -456,7 +479,9 @@ if [ "$TEST_WMS" == "1" ];
 then
     pushd Providers/WMS/Src/UnitTest >& /dev/null
     start_suite "WMS"
-    ./UnitTest >& $TEST_LOG_PATH/Wms_unit_test_log.txt
+    # WmsServiceTests reads the "servicesfile" variable UnitTest.cpp exports from this
+    # argument; every other WMS fixture still runs and still uses its own endpoints.
+    ./UnitTest "servicesfile=$WMS_SERVICES_FILE" >& $TEST_LOG_PATH/Wms_unit_test_log.txt
     check_for_errors $? "Wms unit test returned an error, please check $TEST_LOG_PATH/Wms_unit_test_log.txt for more information" "0" "$TEST_LOG_PATH/Wms_unit_test_log.txt"
     popd >& /dev/null
 fi
@@ -465,7 +490,9 @@ if [ "$TEST_WFS" == "1" ];
 then
     pushd Providers/WFS/Src/UnitTest >& /dev/null
     start_suite "WFS"
-    ./UnitTest >& $TEST_LOG_PATH/Wfs_unit_test_log.txt
+    # WfsServiceTests reads the "servicesfile" variable UnitTest.cpp exports from this
+    # argument; every other WFS fixture still runs and still uses its own endpoints.
+    ./UnitTest "servicesfile=$WFS_SERVICES_FILE" >& $TEST_LOG_PATH/Wfs_unit_test_log.txt
     check_for_errors $? "Wfs unit test returned an error, please check $TEST_LOG_PATH/Wfs_unit_test_log.txt for more information" "0" "$TEST_LOG_PATH/Wfs_unit_test_log.txt"
     popd >& /dev/null
 fi

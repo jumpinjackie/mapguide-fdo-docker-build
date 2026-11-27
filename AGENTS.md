@@ -997,7 +997,7 @@ See [CPP_STYLE.md](./CPP_STYLE.md) — applies to edits under `MgDev` and `fdo`.
 - **ASLR/ASAN on Ubuntu 22.04 hosts** — set `sudo sysctl vm.mmap_rnd_bits=28` before building; see `README.md` for details.
 - **WSL2** — use Docker Desktop; Rancher Desktop is not suitable.
 - **`env_test_thin.sh` may be flaky** — prefer an interactive build container for debugging.
-- **The WFS and WMS suites query live public servers** (for example `services.ga.gov.au`, `services.land.vic.gov.au`), so treat their failures as environmental until a change in the tree is proven to be the cause.
+- **The WFS and WMS suites query live public servers** (for example `services.ga.gov.au`, `services.land.vic.gov.au`), so treat their failures as environmental until a change in the tree is proven to be the cause. The `WfsServiceTests`/`WmsServiceTests` fixtures are the exception: they are driven by the optional service lists `templates/scripts/container/{Wfs,Wms}Services.txt` (shipped comments-only, so they report `SKIPPED`) and `run_fdo_tests.sh` passes them as `servicesfile=<path>`. The rest of each suite still has its own hard-coded endpoints.
 - MapGuide has not been tested on Ubuntu versions older than 22.04.
 - 32-bit (`x86`) Linux builds are not supported.
 - `make_installer.sh` requires `makeself` at `~/makeself`.

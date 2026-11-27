@@ -1,0 +1,43 @@
+# WmsServices.txt - optional service list for the WMS unit tests (WmsServiceTests).
+#
+# run_fdo_tests.sh --with-wms passes this file to the suite as
+# servicesfile=<this file>, alongside the ordinary WMS fixtures, which still run
+# and still contact the endpoints hard-coded in their own sources.
+#
+# The list is optional and this template is comments-only on purpose: the
+# WmsServiceTests fixture reports SKIPPED, without contacting a server, when it
+# names no service. Add or uncomment an entry below to run the connectivity,
+# schema and GetMap checks against a real endpoint; nothing else in the WMS
+# suite depends on this file. Prefer a private copy over editing this one:
+#
+#   run_fdo_tests.sh ... --with-wms --wms-services-file /tmp/work/artifacts/my-wms.txt
+#
+# One numbered group per service. service<N>_url is required and <N> is any
+# number above zero; groups may be written in any order and the numbering may
+# have gaps. Blank lines and lines whose first character is '#' are ignored,
+# and a value runs to the end of the line, so a query string keeps its '=' and
+# '&' unquoted. A key that is not understood, and a line without '=', prints a
+# warning and is ignored.
+#
+#   service<N>_name             label for the test output                 (optional)
+#   service<N>_url              WMS capabilities endpoint                 (required)
+#   service<N>_class            layer to render with GetMap               (optional;
+#                               the first layer whose name the provider can address
+#                               as an identifier is used when it is not stated)
+#   service<N>_classes          expected number of layers                 (optional;
+#                               any count above zero is accepted when it is not stated)
+#   service<N>_spatialcontexts  expected number of spatial contexts       (optional;
+#                               any count above zero is accepted when it is not stated)
+#   service<N>_imagexsize       requested GetMap width in pixels          (optional; 100)
+#   service<N>_imageysize       requested GetMap height in pixels         (optional; 100)
+#
+# Each service is checked with Open, DescribeSchema (exactly one schema),
+# GetSpatialContexts, and a GetMap read of one layer.
+#
+# Example:
+#
+# service1_name=MapServer demo WMS
+# service1_url=https://demo.mapserver.org/cgi-bin/wms?service=WMS&version=1.1.1
+# service1_classes=1
+# service1_imagexsize=200
+# service1_imageysize=200
