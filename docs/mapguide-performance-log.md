@@ -15,16 +15,16 @@ long-run trend of one server's memory, CPU, queue depth, cache behaviour and cum
 throughput**, taken after the fact on a production box where no profiler was attached. The catch —
 and this is the finding that makes the file dangerous to read casually — is that **three of the
 fifteen columns do not report the value their name promises** (`AVGOPTIME`, `TOTALOPTIME`, `UPTIME`);
-this was reproduced on a running server and traced to an out-of-type property cast (§ 6.1).
+this was reproduced on a running server and traced to an out-of-type property cast ([§ 6.1](#61-three-of-the-fifteen-columns-are-broken-reproduced-root-caused)).
 
 Nothing in this document changes any source file, with one exception: the `CPU`-column defect
-recorded in § 6.2 is fixed in the working copy — an internal `Server/` change that touches no shipped
+recorded in [§ 6.2](#62-the-cpu-column-could-log-nonsense-after-long-uptime-fixed-in-the-working-copy) is fixed in the working copy — an internal `Server/` change that touches no shipped
 header or symbol. The rest is a static analysis of the trees plus a runtime exercise of a released
-build (details in § 5), so the API/ABI mode is not engaged.
+build (details in [§ 5](#5-how-the-above-was-established-and-how-to-redo-it)), so the API/ABI mode is not engaged.
 
 | Item | Revision / version |
 |------|--------------------|
-| `mapguide/MgDev` working copy | `branches/4.0/MgDev` r10218, plus the § 6.2 fix in `Server/src/Common/Manager/ServerManager.cpp` (uncommitted) |
+| `mapguide/MgDev` working copy | `branches/4.0/MgDev` r10218, plus the [§ 6.2](#62-the-cpu-column-could-log-nonsense-after-long-uptime-fixed-in-the-working-copy) fix in `Server/src/Common/Manager/ServerManager.cpp` (uncommitted) |
 | `fdo` working copy | `branches/4.2` r8411 |
 | API/ABI mode at time of writing | `freeze` (see [AGENTS.md](../AGENTS.md#current-cycle)) — no shipped header or symbol is touched by anything described here |
 | Build exercised at runtime | `mapguideopensource-4.0.0.10202` (Ubuntu 22.04), the released 4.0.0 Final installer, pre-installed in a throwaway dev container |
@@ -62,7 +62,7 @@ flowchart LR
 - **Nothing else writes the timer's entries**, but two other events do write to the same file:
   `MG_LOG_PERFORMANCE_STRING_ENTRY(message)` in `Server.cpp` at reactor start and at `fini()`, i.e.
   the localised `Server started.` / `Server stopped.` messages. Both were observed in a real file
-  (§ 2). These are the only fixed content the file ever gets; everything else is the sampled line.
+  ([§ 2](#2-what-is-actually-in-the-file)). These are the only fixed content the file ever gets; everything else is the sampled line.
 
 ## 2. What is actually in the file
 
@@ -89,7 +89,7 @@ Decomposed:
 | Lifecycle line | the prefix, then free text: `Server started.` / `Server stopped.` (localised resource strings) |
 | Separator | `LogsDelimiter`, `\t` by default (`\t`, space, `,` or none) |
 | Line end | `\n` on Linux, `\r\n` on Windows |
-| Header emission | written lazily by the first entry into an empty file; a parameters change archives the file instead of continuing it (§ 4.3) |
+| Header emission | written lazily by the first entry into an empty file; a parameters change archives the file instead of continuing it ([§ 4.3](#43-it-archives-instead-of-rolling-into-one-file)) |
 
 Metric values are **positional only** — the line carries no parameter names, so the second header
 line is the only thing that tells you which column is which, and it is preserved in archived files.
@@ -101,16 +101,16 @@ line is the only thing that tells you which column is which, and it is preserved
 | `ADMINOPQCOUNT` | `AdminOperationsQueueCount` | length of the admin operation queue (`int32`) | `0` on an idle server |
 | `CLIENTOPQCOUNT` | `ClientOperationsQueueCount` | client queue (`int32`) | `0` |
 | `SITEOPQCOUNT` | `SiteOperationsQueueCount` | site queue (`int32`) | `0` |
-| `AVGOPTIME` | `AverageOperationTime` | `GetTotalOperationTime() / GetTotalProcessedOperations()`, ms | **garbage — see § 6.1** (`0`, `116`, `32623`…) |
+| `AVGOPTIME` | `AverageOperationTime` | `GetTotalOperationTime() / GetTotalProcessedOperations()`, ms | **garbage — see [§ 6.1](#61-three-of-the-fifteen-columns-are-broken-reproduced-root-caused)** (`0`, `116`, `32623`…) |
 | `CPU` | `CpuUtilization` | whole-machine busy % over a **1-second** `/proc/stat` sample (`ComputeLinuxCpuLoad`); on Windows the same shape from a PDH `\Process(Idle)\% Processor Time` counter plus a 1 s sleep | `15`, `17`, `4`, `6` — i.e. the *host*, not the process, on a mostly idle box |
 | `WORKINGSET` | `WorkingSet` | process resident set: Linux `VmRSS` kB × **1000**, Windows `WorkingSetSize` | `59132000` = `/proc/<pid>/status` `VmRSS: 59132 kB` × 1000 ✓ |
 | `VIRTUALMEMORY` | `VirtualMemory` | process address space: Linux `VmSize` kB × **1000**, Windows `PagefileUsage` | `3945852000` = `VmSize: 3945852 kB` × 1000 ✓ |
-| `TOTALOPTIME` | `TotalOperationTime` | cumulative operation time / 1000 ⇒ **seconds** since process start | **garbage — see § 6.1** (stuck at `116`) |
+| `TOTALOPTIME` | `TotalOperationTime` | cumulative operation time / 1000 ⇒ **seconds** since process start | **garbage — see [§ 6.1](#61-three-of-the-fifteen-columns-are-broken-reproduced-root-caused)** (stuck at `116`) |
 | `TOTALACTIVECONNECTIONS` | `TotalActiveConnections` | current open connections (`int32`) | `0` |
 | `TOTALCONNECTIONS` | `TotalConnections` | cumulative connections created (`int32`) | `0` |
 | `TOTALPROCESSEDOP` | `TotalProcessedOperations` | cumulative operations processed (`int32`) | `0` |
 | `TOTALRECEIVEDOP` | `TotalReceivedOperations` | cumulative operations received (`int32`) | `0` |
-| `UPTIME` | `Uptime` | `now − MgServerManager` construction time, **seconds** | **garbage — see § 6.1** (stuck at `116` while the server was 6 s old) |
+| `UPTIME` | `Uptime` | `now − MgServerManager` construction time, **seconds** | **garbage — see [§ 6.1](#61-three-of-the-fifteen-columns-are-broken-reproduced-root-caused)** (stuck at `116` while the server was 6 s old) |
 | `CACHESIZE` | `CacheSize` | feature-service cache entry count (`int32`) | `0` |
 | `CACHEDROPPEDENTRIES` | `CacheDroppedEntries` | feature-service cache entries dropped (`int32`) | `0` |
 
@@ -139,12 +139,12 @@ sections are `[PerformanceLogProperties]` and, for the shared settings, `[Genera
 | Setting | Default (code) | Default (shipped ini) | Validation (`MgConfigProperties::sm_cvi*`) | Notes |
 |---------|----------------|-----------------------|--------------------------------------------|-------|
 | `PerformanceLogProperties`/`Enabled` | `false` | `0` | boolean | Disabled by default |
-| `…`/`Filename` | `Performance.log` | `Performance.log` | path-ish, no `\` or `/`, reserved chars rejected | Optional **archive-frequency specifier**: `%d`, `%m`, `%y` (§ 4.3) |
+| `…`/`Filename` | `Performance.log` | `Performance.log` | path-ish, no `\` or `/`, reserved chars rejected | Optional **archive-frequency specifier**: `%d`, `%m`, `%y` ([§ 4.3](#43-it-archives-instead-of-rolling-into-one-file)) |
 | `…`/`Parameters` | `""` (empty!) | the 15-token list | length limits only | Empty ⇒ timestamped but **empty** metric lines; `Enabled=1` + no `Parameters` is a way to record "the server was alive every N seconds" and little else |
-| `…`/`Interval` | `300` | `300` | `0 … 60000` seconds | Read once at server start (§ 4) |
+| `…`/`Interval` | `300` | `300` | `0 … 60000` seconds | Read once at server start ([§ 4](#4-behaviour-that-is-worth-knowing-before-you-turn-it-on)) |
 | `GeneralProperties`/`LogsPath` | `Logs/` | `Logs/` | path | Relative to the server's working directory, so the file lands in `<install>/server/Logs/` |
 | `GeneralProperties`/`LogsDelimiter` | `\t` | `\t` | a space, `,`, the literal two characters `\t`, or none | Shared by **all** logs, not just this one; `\t` is translated to a real tab at load (`TranslateDelimiter()`) |
-| `GeneralProperties`/`MaxLogFileSize` + `MaxLogFileSizeEnabled` | `1024` KB, disabled | same | `1 … 2000000` KB | If enabled, reaching the size archives the file (§ 4.3) |
+| `GeneralProperties`/`MaxLogFileSize` + `MaxLogFileSizeEnabled` | `1024` KB, disabled | same | `1 … 2000000` KB | If enabled, reaching the size archives the file ([§ 4.3](#43-it-archives-instead-of-rolling-into-one-file)) |
 
 There is **no** per-log `LogsDetail` equivalent for the performance log; verbosity/detail knobs apply
 to other logs.
@@ -216,10 +216,10 @@ status/report pages aggregate across servers through the Admin API instead.
 ### 4.5 Deleting or disabling it takes a restart
 
 `GetLogFile`/`DeleteLog`/`RenameLog` close and reopen the stream around the operation, so they are
-safe against the live log. `ClearLog` is *not* available for it (§ 4.2), which means the usual
+safe against the live log. `ClearLog` is *not* available for it ([§ 4.2](#42-reading-it)), which means the usual
 "clear the log" action does not exist: you `DeleteLog` the file (it is immediately recreated empty by
 the reopen) or just truncate it on disk. And since `Enabled` is only read at startup, "clear the log
-and stop it" needs the restart in § 4.1.
+and stop it" needs the restart in [§ 4.1](#41-it-takes-a-server-restart-and-it-keeps-ticking-when-disabled).
 
 ## 5. How the above was established (and how to redo it)
 
@@ -243,9 +243,9 @@ tree. Procedure, if it needs repeating:
    what the container watchdog also reacts to).
 4. `cat -A <install>/server/Logs/Performance.log` after ~30 s; cross-check the memory columns
    against `/proc/<pid>/status` (`VmRSS`, `VmSize`) and the CPU column against `/proc/stat`.
-5. Change `Parameters`, restart, and watch the log archive itself (§ 4.3).
+5. Change `Parameters`, restart, and watch the log archive itself ([§ 4.3](#43-it-archives-instead-of-rolling-into-one-file)).
 
-For the ABI-level claim in § 6.1 the installed library was disassembled on the host:
+For the ABI-level claim in [§ 6.1](#61-three-of-the-fifteen-columns-are-broken-reproduced-root-caused) the installed library was disassembled on the host:
 
 ```
 nm -DC libMgPlatformBase-4.0.0.so | grep Property::GetValue
@@ -343,7 +343,7 @@ public API about a file format Windows never reads.
   retried `ACE_OS::sleep(1)` in `ComputeLinuxCpuLoad`), not the server process's share; on a busy or
   containerised host it says more about the neighbours than about MapGuide. It also means the tick
   takes ≥ 1 s and the value is a one-second average of everything else on the box. `-1` means the
-  sample could not be taken (§ 6.2).
+  sample could not be taken ([§ 6.2](#62-the-cpu-column-could-log-nonsense-after-long-uptime-fixed-in-the-working-copy)).
 - `TOTALOPTIME` is seconds (the 64-bit property is built from milliseconds / 1000) whereas
   `AVGOPTIME` is milliseconds — a unit change mid-line in the intended design, and both are the
   broken columns anyway.
@@ -401,7 +401,7 @@ public API about a file format Windows never reads.
    short bursts.
 5. **Cache thrash.** `CACHESIZE` flat while `CACHEDROPPEDENTRIES` climbs means the working set is
    outgrowing the cache.
-6. **Order-of-magnitude resource attribution**, with § 6.3 held firmly in mind — and with the
+6. **Order-of-magnitude resource attribution**, with [§ 6.3](#63-units-and-semantics-that-mislead) held firmly in mind — and with the
    `UPTIME`/`TOTALOPTIME`/`AVGOPTIME` columns ignored.
 
 ## 7. Open questions / possible follow-ups

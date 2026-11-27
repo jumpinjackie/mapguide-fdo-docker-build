@@ -284,7 +284,8 @@ the server's ASan/LSan instrumentation**, because the leaking allocation lives i
 | .NET | none — `byte[]` is a blittable, pinned array; nothing is allocated per call | — |
 
 Tell which build you have by measurement rather than by version arithmetic: fetch one large resource
-in a loop and watch the plateau (section 8). A binding with either defect grows linearly with the
+in a loop and watch the plateau ([section 8](#8-measuring-the-plateau-test)). A binding with either
+defect grows linearly with the
 number of fetches regardless of chunk size; a fixed one plateaus immediately.
 
 The complete byte-array surface of all three bindings is only three methods — `new

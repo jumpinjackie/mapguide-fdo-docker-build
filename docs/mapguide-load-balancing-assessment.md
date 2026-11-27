@@ -7,33 +7,33 @@ would let a deployment be scaled horizontally by adding more MapGuide server ins
 has a *site* model in which several MapGuide server processes are meant to cooperate — a site server
 owning the repository, and *support servers* holding the processor-intensive services — and the code
 for it (`MgLoadBalanceManager`, service registration, per-service round-robin queues, failover) is all
-present, shipped, and wired end to end. **But that arrangement cannot serve a request** (§9.1.1): a
+present, shipped, and wired end to end. **But that arrangement cannot serve a request** ([§9.1.1](#911-why-the-split-does-not-work)): a
 server that is not the site server cannot open a repository, cannot satisfy the permission check that
 every resource-reading service performs, and cannot be replaced by a second site server either. The
 machinery works; the deployment does not.
 
 What *does* work is the axis the shipped documentation never mentions: the Web Tier honours a
 **comma-separated list of MapGuide servers** in `webconfig.ini`, round-robining new sessions across
-them with sticky routing (§4.1). Each entry must be a **complete site** with its own repository, so
+them with sticky routing ([§4.1](#41-ipaddress-is-a-list-not-an-address)). Each entry must be a **complete site** with its own repository, so
 this is replication of a site, not scaling of one — which makes repository content effectively
-immutable in that topology (§9.2).
+immutable in that topology ([§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)).
 
 So the honest summary is:
 
 - **Scaling compute across servers without replicating data: not available in 4.0.** The design exists
-  in the code and the shipped help text describes it, but four independent barriers (§9.1.1) stop it.
+  in the code and the shipped help text describes it, but four independent barriers ([§9.1.1](#911-why-the-split-does-not-work)) stop it.
 - **Running N complete sites behind one Web Tier: available and shipped**, at the cost of keeping N
   repositories in step out of band and treating content as a deployment artifact.
 - Underneath both: the repository is a **Berkeley DB XML environment** opened by exactly one server
-  (§6.1), and no component of either balancer is load-aware (§6.5).
+  ([§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts)), and no component of either balancer is load-aware ([§6.5](#65-there-is-no-load-aware-balancing-anywhere)).
 - The mechanism the code calls *"deprecated support servers"* is a **client-side** vectoring path
   retired in 2008 (r3288, ticket #669) — *"All load balanced servers should support all services"*.
   That message was the marker: after it, the intended load-balanced deployment was N complete
   servers, and the server-side split that the help text still recommends was left behind.
 
-Two caveats on the above, both deliberate. The §9.1.1 finding is static analysis and contradicts the
-product's own documentation, so it is the one claim here that most wants the runtime check in §11 —
-and §9.1.1 names exactly which experiment decides it. And nothing here was exercised at runtime at
+Two caveats on the above, both deliberate. The [§9.1.1](#911-why-the-split-does-not-work) finding is static analysis and contradicts the
+product's own documentation, so it is the one claim here that most wants the runtime check in [§11](#11-verification-plan) —
+and [§9.1.1](#911-why-the-split-does-not-work) names exactly which experiment decides it. And nothing here was exercised at runtime at
 all: this is an analysis of the trees at the revisions below, with a concrete verification plan.
 **No source change is proposed or required**, so the API/ABI mode is not engaged.
 
@@ -97,7 +97,7 @@ There are **two independent balancers**, at different layers, that do not know a
 | Balances | **whole requests** — which MapGuide server a Web Tier connects to | **service calls** — which server executes a service the caller does not host |
 | Granularity | per new session / per unauthenticated-then-authenticated request | per service *type*, one queue each |
 | Configured by | `[SiteConnectionProperties] IpAddress` in **webconfig.ini**, comma-separated | `[SupportServers]` + `[SupportServer_<id>]` in **serverconfig.ini** on the site server |
-| Managed at runtime by | nothing (config file only) | `MgSite::AddServer / UpdateServer / RemoveServer / EnumerateServers` (the Site Administrator UI can only delete, hence §5.3) |
+| Managed at runtime by | nothing (config file only) | `MgSite::AddServer / UpdateServer / RemoveServer / EnumerateServers` (the Site Administrator UI can only delete, hence [§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does)) |
 | Selection | round-robin over "Ok" sites, **sticky per session id** | round-robin (`pop_front`/`push_back`) over the per-service queue |
 | Failover | `MgCommand` marks a server `UnableToConnect`; a background thread re-probes it | the caller removes the failed server from every service queue |
 | Observability | MapAgent `GETSITEINFO`, `GETSITESTATUS` | MapAgent `GETSITEINFO`, Site Administrator "Manage Servers" |
@@ -212,7 +212,7 @@ What follows is how that workflow is implemented.
 
 One caveat on reading that workflow: the *shipped* Site Administrator can delete a server and take
 one online or offline, but it can **neither add a server nor change a server's service assignment**
-— both writes were removed from the web application (§5.3). Treat "add all the servers to the list"
+— both writes were removed from the web application ([§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does)). Treat "add all the servers to the list"
 as describing the *model* to build; realising it is done through the `MgSite` API or
 `serverconfig.ini`.
 
@@ -250,7 +250,7 @@ and `sm_knMaxNumberServices = 11`
 Two consequences worth knowing before reading the rest:
 
 - `KmlService`, `PrintLayoutService` and `ProfilingService` are in the model but are **not** offered
-  by the Site Administrator service matrix (see §5.3), so KML is not routinely distributed.
+  by the Site Administrator service matrix (see [§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does)), so KML is not routinely distributed.
 - `ServerAdminService` is deliberately **excluded from the queues** — "Every server must host the
   Server Admin service internally, so exclude it from the server queue"
   ([LoadBalanceManager.cpp:509](../mapguide/MgDev/Server/src/Common/Manager/LoadBalanceManager.cpp#L509)).
@@ -316,9 +316,9 @@ if (m_serverManager->IsSiteServer())
 
 This is the single most important fact in this document. A support server never calls
 `OpenRepositories()`; it gets resource content by **proxying** Resource service calls to whoever
-does host them (§3.3). Everything in §2 and §3 therefore establishes that the "shares a single
+does host them ([§3.3](#33-a-service-the-local-server-does-not-host-is-proxied-to-a-peer)). Everything in [§2](#2-the-site-one-authority-n-workers) and [§3](#3-server-side-load-balancing-mgloadbalancemanager) therefore establishes that the "shares a single
 resource repository" wording above means *"reaches it through the site server"*, not *"mounts it"*,
-and §6.1 is the mechanical reason that has to be so.
+and [§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts) is the mechanical reason that has to be so.
 
 ---
 
@@ -405,16 +405,16 @@ host that service is proxied before it is executed —
 [ResourceOperation.cpp:63](../mapguide/MgDev/Server/src/Services/Resource/ResourceOperation.cpp#L63),
 [SiteOperation.cpp:61](../mapguide/MgDev/Server/src/Services/Site/SiteOperation.cpp#L61). That is
 what makes the Web Tier's "bind all service requests to the machine initially connected to"
-behaviour in §4.4 work at all — the server it landed on silently forwards what it cannot run.
+behaviour in [§4.4](#44-which-servers-may-be-listed) work at all — the server it landed on silently forwards what it cannot run.
 It also means a Site op (a session creation, say) sent to a support server executes on the site
 server, so the session is stamped with the site server regardless of which server the Web Tier
-picked; see §4.3.
+picked; see [§4.3](#43-session-affinity-is-encoded-in-the-session-id).
 
 This is why a support server with `ResourceService = 0` *appears* to work: every
 `RequestService(MgServiceType::ResourceService)` across the codebase — `MgCacheManager`,
 `MgPackageManager`, `MgFdoConnectionManager`, `MgServiceOperation`, `LoadPackageCommand`,
 `Server.cpp` — transparently becomes a proxy call to the site server. A support server's own
-per-process caches are still its own, which is what §3.6 is about.
+per-process caches are still its own, which is what [§3.6](#36-resource-change-notification-cache-invalidation-across-servers) is about.
 
 > The appearance is where it ends. `MgCacheManager` is one of those callers, and it does not use the
 > proxied interface — it requires the concrete server class. Every service that reads a resource is
@@ -598,7 +598,7 @@ TEST_CASE("GetSiteCount", "[SiteManager]")
 ```
 — [TestSiteManager.cpp:272](../mapguide/MgDev/Server/src/UnitTesting/TestSiteManager.cpp#L272)
 
-**One site entry on a server; more than one is a web-tier configuration.** That is §8's verdict,
+**One site entry on a server; more than one is a web-tier configuration.** That is [§8](#8-verdict-what-can-and-cannot-be-scaled)'s verdict,
 written down by the MapGuide developers in a test they can run.
 
 ### 4.3 Session affinity is encoded in the session id
@@ -745,7 +745,7 @@ work against the same server.
   ([SiteManager.cpp:95](../mapguide/MgDev/Common/MapGuideCommon/Services/SiteManager.cpp#L95)).
 - A `MgSiteManager` also exists in a MapGuide **server** process — the shutdown path stops its
   check thread ([Server.cpp:430](../mapguide/MgDev/Server/src/Core/Server.cpp#L430)) and the session
-  cache uses it (§4.3). There it tracks the one site entry (the site server itself, on a support
+  cache uses it ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)). There it tracks the one site entry (the site server itself, on a support
   server). Its *status* tracking, however, is not consulted by server-side routing, which goes
   through `MgLoadBalanceManager`: do not read a `MgSiteInfo` status from a server-side log as the
   site's health.
@@ -833,16 +833,16 @@ IpAddress   = ...
 ```
 
 This is why a hand-written site-server config that omits `[SupportServers]` behaves as if it has no
-support servers at all, and why a support server configured against it is rejected in §3.4. The
+support servers at all, and why a support server configured against it is rejected in [§3.4](#34-registration-is-asymmetric--the-site-servers-list-is-authoritative). The
 identifier is any unique token used as the section suffix — `AddServer` generates a UUID when you do
-not supply one, but nothing requires it to be one (§9.3.3 uses readable names).
+not supply one, but nothing requires it to be one ([§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) uses readable names).
 
 ### 5.3 The Site Administrator web application — and what it no longer does
 
 `mapguide/MgDev/Web/src/mapadmin/` is the PHP Site Administrator. Its home page *is* the Manage
 Servers page ([servermanagement.php](../mapguide/MgDev/Web/src/mapadmin/servermanagement.php)), and
 of the actions you would expect there, **delete and online/offline work while add and
-service-assignment do not**. That distinction matters because the shipped help text (§2.1) describes
+service-assignment do not**. That distinction matters because the shipped help text ([§2.1](#21-what-a-site-is-in-the-shipped-documentation)) describes
 the full workflow and the shipped UI cannot perform all of it.
 
 Working:
@@ -861,7 +861,7 @@ Not working:
   is no `addserver.php`; `Web/src` contains no call to `MgSite::AddServer` at all
   ([resizablepagecomponents.php:25](../mapguide/MgDev/Web/src/mapadmin/resizablepagecomponents.php#L25)
   has the only two references, both dead constants). The site's server list must be populated by the
-  API or by hand (§9.1).
+  API or by hand ([§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)).
 - **Assigning services.** The matrix renders, but its write is commented out:
 
   ```php
@@ -880,7 +880,7 @@ Not working:
   was disabled in **r2707** ("Ticket #389 Updating Site Name disables services and locks out settings
   in Web Admin", 2008-01-11, `svn log -r 2707`) and never restored.
 
-The matrix is still worth reading, because it hard-codes the topology rule from §2.1:
+The matrix is still worth reading, because it hard-codes the topology rule from [§2.1](#21-what-a-site-is-in-the-shipped-documentation):
 
 ```php
 if ( $serviceSelector->serverAddress == $siteServerAddress )
@@ -926,7 +926,7 @@ Offline servers are advertised with zero service flags so peers stop selecting t
 [`configuring_servers.htm`](../mapguide/MgDev/Web/src/mapadmin/HelpDocs/configuring_servers.htm).
 
 The important qualifier is that the *only* client that reaches this path is the API: the Site
-Administrator's service checkboxes no longer write `[HostProperties]` (§5.3), and **hand-editing
+Administrator's service checkboxes no longer write `[HostProperties]` ([§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does)), and **hand-editing
 `serverconfig.ini` while the server runs does not go through here either** — the file is read at
 startup, so a hand edit needs a restart while `SetConfigurationProperties` does not. Online/Offline
 from the Site Administrator does work, and is the supported way to drain a server without editing
@@ -952,7 +952,7 @@ on each one in turn
 of it works:
 
 - `SetOnline` → `MgServerAdmin::BringOnline`/`TakeOffline` — **applies to every server you ticked**.
-- `SetOptionalServerServices` → the disabled write from §5.3 — **applies to nothing**. The service
+- `SetOptionalServerServices` → the disabled write from [§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does) — **applies to nothing**. The service
   checkboxes in that loop are decorative.
 
 So the answer to "if you apply some setting, does it apply to all?" is **no, not even the one page
@@ -960,23 +960,23 @@ that offers to**. Four things *look* site-wide and are not:
 
 | Looks site-wide | What is really happening |
 |---|---|
-| users, groups, roles | one store — the **Site repository** (`MgRepositoryType::Site`, §6.2) — not a copy per server |
+| users, groups, roles | one store — the **Site repository** (`MgRepositoryType::Site`, [§6.2](#62-sessions-are-owned-and-pinned)) — not a copy per server |
 | library resources | one store — the Library repository |
 | sessions | created and registered on the site server |
-| the site's **server list** and each server's **service flags** | the only genuinely propagated configuration, pushed by registration / `EnableServices` (§3.4, §5.4) |
+| the site's **server list** and each server's **service flags** | the only genuinely propagated configuration, pushed by registration / `EnableServices` ([§3.4](#34-registration-is-asymmetric--the-site-servers-list-is-authoritative), [§5.4](#54-bringing-services-up-and-down-without-a-restart)) |
 
 Everything else — ports, connection limits, timeouts, pool sizes, log settings, repository and tile
 cache paths, `PreCacheMaps`, unmanaged-data mappings — is per server and nothing re-applies it. In the
-Web-Tier list topology (§9.2), where every server is a complete site, that means **each setting has to
+Web-Tier list topology ([§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)), where every server is a complete site, that means **each setting has to
 be applied once per server**, by hand or by configuration management.
 
-That is the strongest practical argument for §9.3's container approach: render the configuration from
+That is the strongest practical argument for [§9.3](#93-the-same-topology-in-containers)'s container approach: render the configuration from
 the image plus a per-container identity, rather than letting N hand-edited `serverconfig.ini` files
 drift apart. It is also why a deployment checklist for a multi-server site should list "apply setting
 X to every server" as an explicit step rather than a click.
 
 > Note the asymmetry with the *client* side: the Web Tier's `webconfig.ini` list is honoured and the
-> Web Tier does round-robin over it (§4.1), but a Web Tier container is also just one file to edit —
+> Web Tier does round-robin over it ([§4.1](#41-ipaddress-is-a-list-not-an-address)), but a Web Tier container is also just one file to edit —
 > there is no propagation there either.
 
 ---
@@ -1006,14 +1006,14 @@ m_dbEnv.open(home.c_str(), environmentFlags, 0);
 [serverconfig.ini:383](../mapguide/MgDev/Server/src/Core/serverconfig.ini#L383)). Berkeley DB's own
 locking and shared-memory model does not support this over a network filesystem, so **pointing two
 MapGuide servers at one repository directory is not a supported configuration** — which is precisely
-why §2.4 only ever has one process call `OpenRepositories()`.
+why [§2.4](#24-only-the-site-server-opens-the-repositories) only ever has one process call `OpenRepositories()`.
 
 Consequence: you scale *services*, not *repository access*. Every new support server adds compute and
 adds load to the site server, because its Resource calls converge there.
 
-That consequence is academic, because there cannot be a working support server (§9.1.1). It is left in
+That consequence is academic, because there cannot be a working support server ([§9.1.1](#911-why-the-split-does-not-work)). It is left in
 place because it is the reason the *repository* is the thing to watch in the topology that does work:
-in §9.2 each site owns one, and the count of repositories is the count of sites.
+in [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling) each site owns one, and the count of repositories is the count of sites.
 
 ### 6.2 Sessions are owned and pinned
 
@@ -1025,7 +1025,7 @@ The session repository is opened by the same site-server-only call as the librar
 [serverconfig.ini:383](../mapguide/MgDev/Server/src/Core/serverconfig.ini#L383)), the session cache
 that resolves session ids to users is a process-wide static
 ([SessionManager.cpp:22](../mapguide/MgDev/Server/src/Common/Manager/SessionManager.cpp#L22)), and
-the session id encoding (§4.3) records the server that created the session. There is no session
+the session id encoding ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)) records the server that created the session. There is no session
 replication and no shared session store. Failover of a session is therefore an *exception*, not a
 redirect — `MgSessionExpiredException`.
 
@@ -1035,18 +1035,18 @@ redirect — `MgSessionExpiredException`.
 [serverconfig.ini:447](../mapguide/MgDev/Server/src/Core/serverconfig.ini#L447)) is a local path in
 the server's own service properties, editable per server in the Site Administrator. Two servers
 serving the same tile set will each build their own cache; there is no shared tile cache and no
-invalidation of one server's cache by another's writes beyond the resource-change push in §3.6,
+invalidation of one server's cache by another's writes beyond the resource-change push in [§3.6](#36-resource-change-notification-cache-invalidation-across-servers),
 which drops *definitions*, not tile images.
 
 That default is what MapGuide expects, and it is deliberate: **pointing several servers at one
 tile cache does not work**, even though the code contains a lock-file protocol that looks like it
-was meant to allow exactly that. §9.6 works through why, and what to do instead.
+was meant to allow exactly that. [§9.6](#96-tile-generation-across-n-instances) works through why, and what to do instead.
 
 ### 6.4 Caches and pools are per process
 
 `MgCacheManager` (FDO connection pool, feature-source cache, resource-service cache),
 `MgServerFeatureTransactionPool`, `MgSecurityManager`/permission caches and `MgSessionManager`'s
-session cache are all process-local singletons. §3.6 exists because that fact is a real
+session cache are all process-local singletons. [§3.6](#36-resource-change-notification-cache-invalidation-across-servers) exists because that fact is a real
 correctness hazard, not a theoretical one.
 
 ### 6.5 There is no load-aware balancing anywhere
@@ -1082,7 +1082,7 @@ if (bDisable)
 `bDisable` is not read again, and every other guard in the same function throws properly
 ([line 201](../mapguide/MgDev/Web/src/HttpHandler/HttpRequestResponseHandler.cpp#L201)). So the
 three flags are inert — and setting one leaks an `MgException` on every classified request into the
-bargain. **There is no supported way to put a MapGuide repository into a read-only state**; §9.2's
+bargain. **There is no supported way to put a MapGuide repository into a read-only state**; [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)'s
 immutability is a deployment discipline, not a property of the software.
 
 This construct-instead-of-throw pattern turns out to appear four times in the Web tier, two of them
@@ -1096,7 +1096,7 @@ been changed in the source tree.
 The natural summary of everything above is: *treat each instance's data and config as fixed, assume
 read-only `Library://` access, and allow mutability only through FeatureSources backed by a shared
 data store.* That is very nearly right, and the three places it is wrong are the ones that cause
-trouble in practice. §6.1–6.6 supply the evidence; this section is the checklist they add up to.
+trouble in practice. [§6.1–6.6](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts) supply the evidence; this section is the checklist they add up to.
 
 #### Three corrections to that model
 
@@ -1105,7 +1105,7 @@ right for `Library://` and wrong for `Session://`. `MgMap::Save()` writes
 `Session:<sessionid>//<name>.Map` ([Map.cpp:1040](../mapguide/MgDev/Common/MapGuideCommon/MapLayer/Map.cpp#L1040)),
 the viewer saves runtime map state on every interaction, and temporary layers, selection and layout
 all live there. Session writes are the *normal* case, not an exception to it — and they are safe
-precisely *because* sessions are pinned to one server (§4.3). The accurate invariant is
+precisely *because* sessions are pinned to one server ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)). The accurate invariant is
 **`Library://` immutable; `Session://` freely mutable because it is instance-local.**
 
 **2. Feature transactions are process-affine, and the transaction id does not say so.** The
@@ -1113,10 +1113,10 @@ transaction pool is a process-local singleton
 ([ServerFeatureTransactionPool.h:81](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureTransactionPool.h#L81))
 and a transaction id is a **plain UUID with no server encoding**
 ([.cpp:233](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureTransactionPool.cpp#L233)) —
-unlike a session id, which encodes its owner (§4.3). So `BeginTransaction` on one instance returns an
+unlike a session id, which encodes its owner ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)). So `BeginTransaction` on one instance returns an
 opaque id and `CommitTransaction` must land on **that same instance**; nothing in the id makes that
 happen. If a client authenticates with a user name and password but no session id, every request
-re-round-robins (§4.3) and the commit is lost — it surfaces as "transaction not found", not as a
+re-round-robins ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)) and the commit is lost — it surfaces as "transaction not found", not as a
 routing error. The same applies to savepoints, and `MgLongTransactionManager` keeps its
 session→long-transaction-name mapping in a **static** cache
 ([LongTransactionManager.h:62](../mapguide/MgDev/Server/src/Common/Manager/LongTransactionManager.h#L62)).
@@ -1127,11 +1127,11 @@ session→long-transaction-name mapping in a **static** cache
 **3. "Shared data store" has to mean genuinely shared.** File-backed providers — SDF, SHP, SQLite —
 resolve their data from a **local filesystem path** (`DefaultFileLocation`). Two instances whose
 FeatureSource names `/data/roads.sdf` are reading *different files* unless that path is truly shared,
-and if it is shared over a network filesystem, concurrent writes are the same locking hazard as §6.1
+and if it is shared over a network filesystem, concurrent writes are the same locking hazard as [§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts)
 one layer down. The mutability this model grants applies to **RDBMS-backed** FeatureSources (Oracle,
 PostgreSQL, SQL Server, MySQL). Note also the distinction: editing feature **data** propagates because
 the store is shared, whereas editing a FeatureSource **resource** is a repository write and does not
-(§3.6 is site-local).
+([§3.6](#36-resource-change-notification-cache-invalidation-across-servers) is site-local).
 
 #### The rest, by category
 
@@ -1139,21 +1139,21 @@ the store is shared, whereas editing a FeatureSource **resource** is a repositor
 |---|---|
 | **Scope** | `MgServerResourceService::sm_changedResources` — the changed-resource list behind notification — is a **static** ([.cpp:42](../mapguide/MgDev/Server/src/Services/Resource/ServerResourceService.cpp#L42)); each instance drains its own. |
 | **Affinity** | Sessions, feature transactions, savepoints, long-transaction names. All keyed per process; all depend on session pinning rather than on anything enforcing it. |
-| **Health view** | `MgSiteManager`'s check-servers thread and each `MgSiteInfo` status are per-process (§4.5), so two instances can disagree about whether a peer is up. |
+| **Health view** | `MgSiteManager`'s check-servers thread and each `MgSiteInfo` status are per-process ([§4.5](#45-health-checking-failover-and-the-failoverretrytime-knob)), so two instances can disagree about whether a peer is up. |
 | **Authorization** | Users, groups and roles live in the per-site repository, so **identity itself diverges** between sites — every user must exist in every site, and one permission change is N writes. |
-| **Cache invalidation** | Feature-source, layer-definition, permission and session caches are process-local, and §3.6 does not cross sites. |
+| **Cache invalidation** | Feature-source, layer-definition, permission and session caches are process-local, and [§3.6](#36-resource-change-notification-cache-invalidation-across-servers) does not cross sites. |
 | **Output-affecting config** | `[GeneralProperties] LinuxFontDirectories`, `[FontAliases]`, tile extent offset, CS-Map dictionary paths, and the product version. Differ these and the *same map renders differently per instance* — so "fixed" is not enough, they must be **identical**. |
 | **Periodic work** | Repository checkpoints, session expiry, resource-change dispatch and `PreCacheMaps` each run on their own per-instance timers. |
 | **Per-instance limits** | `[ResourceServiceProperties] SessionRepositoriesLimit` (default 200) is per instance, so the deployment's real session ceiling is the sum — and each instance cleans up only its own. |
 | **Locally-written artifacts** | `[TileServiceProperties] TileCachePath`, `WfsDocumentPath`/`WmsDocumentPath`, `Logs/`, `Temp/`. All local, all per instance. |
-| **Admin by construction** | `MgServerAdmin` operations are per-server: "get log" means *that* server's log, and Online/Offline moves one server (§5.4). |
+| **Admin by construction** | `MgServerAdmin` operations are per-server: "get log" means *that* server's log, and Online/Offline moves one server ([§5.4](#54-bringing-services-up-and-down-without-a-restart)). |
 
 #### What a load-balanced deployment must supply for itself
 
 There is no cluster. No leader election, no quorum, no distributed lock, no gossip — nothing in the
 tree coordinates independent instances. Anything needing coordination has to come from outside:
-configuration management to keep N `serverconfig.ini` files identical (§5.5), a package step to keep
-N repositories in step (§9.2), an external scheduler if periodic work should happen once rather than
+configuration management to keep N `serverconfig.ini` files identical ([§5.5](#55-does-an-administrative-change-apply-to-all-servers)), a package step to keep
+N repositories in step ([§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)), an external scheduler if periodic work should happen once rather than
 N times, and session affinity at the front end for anything transaction-shaped.
 
 #### What is genuinely unaffected
@@ -1171,18 +1171,18 @@ Worth recording so the next reader does not have to re-derive them.
 
 1. **"Shares a single resource repository"** (`about_sites_and_servers.htm`) is implemented as
    *proxy-through-the-site-server*, not as shared storage or replication. Anyone reading the help
-   text literally and mounting one repository directory on several hosts will corrupt it (§6.1).
+   text literally and mounting one repository directory on several hosts will corrupt it ([§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts)).
 2. **"We have deprecated support servers"** ([SiteConnection.cpp:500](../mapguide/MgDev/Common/MapGuideCommon/Services/SiteConnection.cpp#L500))
    refers only to the **client-side** vectoring path removed in r3288. The **server-side** support
    server model the same message names is fully alive, is what the help text documents, and is what
    `MgLoadBalanceManager` implements. The comment is misleading in isolation.
-3. **The Web Tier server list** (§4.1) is real, working, and observable through `GETSITEINFO`, but
+3. **The Web Tier server list** ([§4.1](#41-ipaddress-is-a-list-not-an-address)) is real, working, and observable through `GETSITEINFO`, but
    the shipped `webconfig.ini` documents `IpAddress` in the singular and never mentions a list. This
    is the "hint" this document exists to settle.
 4. **The documented administration workflow is not the shipped administration UI.** `managing_servers.htm`
    says to "add all the servers to the list" and `about_services.htm` says to allocate services to
    servers; the shipped Site Administrator can do neither (add is a dead menu constant, service
-   assignment's write is commented out — §5.3, r2707/#389). The workflow is real, but its front end
+   assignment's write is commented out — [§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does), r2707/#389). The workflow is real, but its front end
    is the API or the config file.
 5. **The documented way to scale is a deployment the software refuses to run.** `about_services.htm`
    says to "split off the other services and allocate them to another server", naming Mapping and
@@ -1207,44 +1207,46 @@ reflected back into the help pages.
 
 | Goal | Supported today? | How |
 |---|---|---|
-| Add servers to raise **map rendering / mapping** throughput | **Only by adding complete servers** | Mapping/Rendering on a non-site server fail from the second cache hit onward (§9.1.1); the working arrangement is N complete servers behind the Web Tier list (§9.2) |
+| Add servers to raise **map rendering / mapping** throughput | **Only by adding complete servers** | Mapping/Rendering on a non-site server fail from the second cache hit onward ([§9.1.1](#911-why-the-split-does-not-work)); the working arrangement is N complete servers behind the Web Tier list ([§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)) |
 | Distribute **tile generation** | **Only by adding complete servers** | the tile cache checks permissions too ([ServerTileService.cpp:485](../mapguide/MgDev/Server/src/Services/Tile/ServerTileService.cpp#L485)); same barrier |
-| Distribute **feature queries** | **Only by adding complete servers** | `DESCRIBESCHEMA` and `GETSPATIALCONTEXTS` hit the same check (§9.1.1) |
-| Redistribute services without a restart | **Yes, but only within a complete server** | `EnableServices` / Online-Offline (§5.4) |
-| Survive the loss of a **support server** | **Not applicable** | a support server cannot serve a resource-reading request at all (§9.1.1) |
-| Survive the loss of the **site server** | **No** | it owns the repositories and the only Site/Resource service; there is no failover and no second site server permitted (§2.3) |
+| Distribute **feature queries** | **Only by adding complete servers** | `DESCRIBESCHEMA` and `GETSPATIALCONTEXTS` hit the same check ([§9.1.1](#911-why-the-split-does-not-work)) |
+| Redistribute services without a restart | **Yes, but only within a complete server** | `EnableServices` / Online-Offline ([§5.4](#54-bringing-services-up-and-down-without-a-restart)) |
+| Survive the loss of a **support server** | **Not applicable** | a support server cannot serve a resource-reading request at all ([§9.1.1](#911-why-the-split-does-not-work)) |
+| Survive the loss of the **site server** | **No** | it owns the repositories and the only Site/Resource service; there is no failover and no second site server permitted ([§2.3](#23-site-server-vs-support-server-is-decided-by-one-property)) |
 | Spread **requests/sessions across several full servers** | **Yes, but only as replication** | comma-separated `webconfig.ini` list; each entry must be a complete site with its own repository |
-| Share **one resource repository** across hosts | **No** | Berkeley DB XML, single-opener (§6.1) |
-| **Mutate `Library://` content** in a one-site deployment | **Yes, freely** | one repository, reached through the site server (§9.1) |
-| **Mutate `Library://` content** across a Web-Tier list of several sites | **Not safely** | a write lands in only one site's repository and nothing propagates it; treat content as a build artifact (§6.6, §9.2) |
-| Make a repository **read-only** | **No mechanism** | no read-only mode; the `DisableAuthoring` switch is inert (§6.6) |
-| Share **sessions** across servers | **No** | sessions are pinned via the session id (§4.3) |
-| Share a **tile cache** | **No** | per-server path (§6.3) |
-| Load-aware / weighted balancing | **No** | pure round-robin (§3.2, §6.5) |
-| Put MapGuide behind an **external** HTTP load balancer | **Only with external session affinity** | the session id must land back on its owner, or every request after the first fails with `MgSessionExpiredException` (§4.3) |
+| Share **one resource repository** across hosts | **No** | Berkeley DB XML, single-opener ([§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts)) |
+| **Mutate `Library://` content** in a one-site deployment | **Yes, freely** | one repository, reached through the site server ([§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)) |
+| **Mutate `Library://` content** across a Web-Tier list of several sites | **Not safely** | a write lands in only one site's repository and nothing propagates it; treat content as a build artifact ([§6.6](#66-nothing-makes-a-repository-read-only-and-the-one-switch-that-tried-is-inert), [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)) |
+| Make a repository **read-only** | **No mechanism** | no read-only mode; the `DisableAuthoring` switch is inert ([§6.6](#66-nothing-makes-a-repository-read-only-and-the-one-switch-that-tried-is-inert)) |
+| Share **sessions** across servers | **No** | sessions are pinned via the session id ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)) |
+| Share a **tile cache** | **No** | per-server path ([§6.3](#63-the-tile-cache-is-per-server)) |
+| Load-aware / weighted balancing | **No** | pure round-robin ([§3.2](#32-selection-is-plain-round-robin-and-it-has-no-feedback-signal), [§6.5](#65-there-is-no-load-aware-balancing-anywhere)) |
+| Put MapGuide behind an **external** HTTP load balancer | **Only with external session affinity** | the session id must land back on its owner, or every request after the first fails with `MgSessionExpiredException` ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)) |
 
 The honest one-line summary: **MapGuide scales by fanning computation out from a single
 repository-owning site server, not by running interchangeable server replicas.** If that is what a
 deployment needs, it works today. If it needs interchangeable replicas sharing one library, that
-would be a new feature — and §10 lays out what building one would involve, ranked by effort from the
-hours-scale fixes to the architectural ones — §6.1 is the reason it is not a *configuration* change.
+would be a new feature — and [§10](#10-improvements-to-better-support-load-balanced-deployments) lays out what building one would involve, ranked by effort from the
+hours-scale fixes to the architectural ones — [§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts) is the reason it is not a *configuration* change.
 
 ---
 
 ## 9. Configuration recipes
 
-Sections 9.1 and 9.2 are written in terms of addresses and ports, because that is what the code
-validates. Sections 9.3 onwards express the same two topologies as containers, which changes *how*
-you satisfy those rules and adds three failure modes that do not exist on bare metal.
+Sections [9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)
+and [9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling) are written in terms
+of addresses and ports, because that is what the code validates. Sections
+[9.3](#93-the-same-topology-in-containers) onwards express the same two topologies as containers, which
+changes *how* you satisfy those rules and adds three failure modes that do not exist on bare metal.
 
 ### 9.1 Site server + two rendering/mapping servers (the documented topology — and why it does not work)
 
-> **Read §9.2 first.** While writing this section it became clear that the service-splitting model it
+> **Read [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling) first.** While writing this section it became clear that the service-splitting model it
 > describes — the one the shipped Site Administrator help recommends — **cannot work in MapGuide 4.0**
 > for Mapping, Rendering or Feature, because `MgCacheManager::CheckPermission` requires the *local*
 > resource repository and only the site server opens one. The evidence is in
 > [§9.1.1](#911-why-the-split-does-not-work). The recipe is retained because it is what the shipped
-> documentation tells you to build, and because knowing *why* it fails is what makes §9.2's
+> documentation tells you to build, and because knowing *why* it fails is what makes [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)'s
 > arrangement make sense rather than look arbitrary.
 
 The shape this configuration produces:
@@ -1319,31 +1321,31 @@ Every service has to be reachable on *someone*: the split above puts the CPU-bou
 workers and leaves everything that is dominated by repository or file I/O on the site server.
 `FeatureService` is the debatable one — leaving it on the workers (the shipped default) spreads query
 processing too, at the cost of an uncached feature source being fetched from the site server over the
-wire; §6.1 is the reason that cost exists at all.
+wire; [§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts) is the reason that cost exists at all.
 
 Register the workers with the site in one of two ways, **not** through the Site Administrator, which
-cannot add servers (§5.3):
+cannot add servers ([§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does)):
 
 - `MgSite::AddServer(name, description, address)` from any Web API client. This is the live path: it
   seeds the service queues and persists `[SupportServers]` / `[SupportServer_<uuid>]` into the site
   server's `serverconfig.ini`.
 - Or write those sections by hand and restart the site server. Until a worker is in the site's list,
-  its registration attempt is rejected (§3.4) and it stays inert.
+  its registration attempt is rejected ([§3.4](#34-registration-is-asymmetric--the-site-servers-list-is-authoritative)) and it stays inert.
 
-> `[GeneralProperties] ServiceRegistrationTimerInterval` (default 60 s, §3.5) is honoured but is not
+> `[GeneralProperties] ServiceRegistrationTimerInterval` (default 60 s, [§3.5](#35-startup-retry-and-failover)) is honoured but is not
 > present in the shipped `serverconfig.ini`, so add it only if you want to change the re-registration
 > period; the default is fine.
 
 > On `ResourceService` for a support server: the shipped default is `1` and **you must change it to
 > `0`**. Leaving it at `1` advertises a resource service the server cannot run. The repositories are
-> opened only on the site server (§2.4), and the resource service resolves them through process-wide
+> opened only on the site server ([§2.4](#24-only-the-site-server-opens-the-repositories)), and the resource service resolves them through process-wide
 > statics that stay `NULL` until `OpenRepositories()` runs —
 > `sm_siteRepository` / `sm_sessionRepository` / `sm_libraryRepository` at
 > [ServerResourceService.cpp:35](../mapguide/MgDev/Server/src/Services/Resource/ServerResourceService.cpp#L35),
 > consumed unconditionally as `new MgLibraryRepositoryManager(*sm_libraryRepository)` at
 > [ServerResourceService.cpp:1909](../mapguide/MgDev/Server/src/Services/Resource/ServerResourceService.cpp#L1909).
 > The Site Administrator does not offer Resource on non-site servers for this reason. Hand-editing
-> the key is the only option now that service assignment no longer writes from the UI (§5.3).
+> the key is the only option now that service assignment no longer writes from the UI ([§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does)).
 
 `GETSITEINFO` would then list the site server plus both workers — but the workers will not survive
 their second request. See below.
@@ -1353,7 +1355,7 @@ their second request. See below.
 Three facts, each independently verifiable, compose into a barrier.
 
 **1. Only the site server opens the repositories.** `MgServerManager::IsSiteServer()` is
-`[HostProperties] SiteService` (§2.3), and `MgServiceManager::Initialize` calls `OpenRepositories()`
+`[HostProperties] SiteService` ([§2.3](#23-site-server-vs-support-server-is-decided-by-one-property)), and `MgServiceManager::Initialize` calls `OpenRepositories()`
 only inside `if (m_serverManager->IsSiteServer())` — there is no `else`
 ([ServiceManager.cpp:129](../mapguide/MgDev/Server/src/Common/Manager/ServiceManager.cpp#L129),
 [:141](../mapguide/MgDev/Server/src/Common/Manager/ServiceManager.cpp#L141)). On any other server
@@ -1403,7 +1405,7 @@ server, and its address is not the site server's own, `EnableServicesOnServers` 
 `MgLogicException` — *"There are more than one Site servers within a site?"*
 ([LoadBalanceManager.cpp:836](../mapguide/MgDev/Server/src/Common/Manager/LoadBalanceManager.cpp#L836)).
 
-Composed: the site's server list can only contain servers that are **not** site servers (§2.3), and
+Composed: the site's server list can only contain servers that are **not** site servers ([§2.3](#23-site-server-vs-support-server-is-decided-by-one-property)), and
 those cannot open a repository, so they cannot pass a permission check. Combined with fact 4, there is
 **no configuration in which two MapGuide servers cooperate as one site** for anything that reads a
 resource — which is every service except `Site` itself. On a server that is not the site server the
@@ -1421,7 +1423,7 @@ frame deeper. There is no setting that avoids both, because the two possible val
 | r3391 | 2008-10-17 | Added `MgCacheManager::CheckPermission` with the `dynamic_cast<MgServerResourceService*>` guard a distributed Mapping/Rendering server can never satisfy (`svn blame Server/src/Common/Manager/CacheManager.cpp`) |
 
 Both by Autodesk engineers, seven weeks apart. After r3288 the load-balanced deployment was N
-*complete* servers — §9.2 — and r3391 then put the old model's server-side split permanently out of
+*complete* servers — [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling) — and r3391 then put the old model's server-side split permanently out of
 reach. Three other places tell the same story:
 
 - `MgServiceOperation::AuthenticateCurrentUser` only authenticates `if (serverManager->IsSiteServer())`
@@ -1430,15 +1432,15 @@ reach. Three other places tell the same story:
 - `MgSecurityManager`'s cache is refreshed by the **Site** service out of the resource service
   ([ServerSiteService.cpp:166](../mapguide/MgDev/Server/src/Services/Site/ServerSiteService.cpp#L166)),
   so a server whose Site service is proxied never populates its own.
-- Neither the Site Administrator nor the installer can produce a support server (§5.3, §9.3.1).
+- Neither the Site Administrator nor the installer can produce a support server ([§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does), [§9.3.1](#931-three-container-traps-that-do-not-exist-on-bare-metal)).
 
 So the honest reading is that the *setting* is real and the *capability* is vestigial: the shipped
 help text's advice to "split off" Mapping and Rendering describes a deployment that MapGuide 4.0
-cannot run. **§9.2 is the multi-server arrangement you can actually ship**, and §8's verdict table
+cannot run. **[§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling) is the multi-server arrangement you can actually ship**, and [§8](#8-verdict-what-can-and-cannot-be-scaled)'s verdict table
 says so.
 
 > This is static analysis, and it contradicts the product's own help text, so it deserves the runtime
-> check in §11 rather than trust. The decisive experiment is cheap: two servers per §9.1 and render
+> check in [§11](#11-verification-plan) rather than trust. The decisive experiment is cheap: two servers per [§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work) and render
 > the same map twice — the second render is where it shows.
 
 ### 9.2 Several complete sites behind one Web Tier (replication, not scaling)
@@ -1485,23 +1487,23 @@ feature). Sessions remain pinned to whichever host created them, so this buys ca
 request-level failover for *new* sessions, not for existing ones.
 
 **Repository content is therefore effectively immutable once you list more than one site.** Not
-because anything enforces it — nothing does (§6.6) — but because a mutation cannot reach the other
+because anything enforces it — nothing does ([§6.6](#66-nothing-makes-a-repository-read-only-and-the-one-switch-that-tried-is-inert)) — but because a mutation cannot reach the other
 sites:
 
-- a write is executed by the site the **session is pinned to** (§4.3), and the repository it changes
+- a write is executed by the site the **session is pinned to** ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)), and the repository it changes
   is that site's local one;
 - nothing tells the other sites. `MgLoadBalanceManager` even carries the data member for it —
   `m_externalServerMap`, commented *"Other servers at different sites"* — and it is **declared,
   cleaned up in the destructor, and never populated**
   ([LoadBalanceManager.h:134](../mapguide/MgDev/Server/src/Common/Manager/LoadBalanceManager.h#L134),
   [LoadBalanceManager.cpp:64](../mapguide/MgDev/Server/src/Common/Manager/LoadBalanceManager.cpp#L64));
-- even the cache-invalidation broadcast of §3.6 is *site-local*: the site server fans out to
+- even the cache-invalidation broadcast of [§3.6](#36-resource-change-notification-cache-invalidation-across-servers) is *site-local*: the site server fans out to
   `m_supportServerMap`, so other **sites** are not merely left with stale resource files, they are
   never told to drop their cached feature sources either;
 - and it is not just `Library://`. Users, groups and roles live in the **Site** repository
   ([SiteResourceContentManager.cpp:485](../mapguide/MgDev/Server/src/Services/Resource/SiteResourceContentManager.cpp#L485),
   [:968](../mapguide/MgDev/Server/src/Services/Resource/SiteResourceContentManager.cpp#L968)),
-  which is opened by the same site-server-only call as the library repository (§2.4), so the
+  which is opened by the same site-server-only call as the library repository ([§2.4](#24-only-the-site-server-opens-the-repositories)), so the
   security model diverges between sites the same way the content does.
 
 The workable discipline is to treat repository content as a **deployment artifact**: author it
@@ -1512,8 +1514,8 @@ applying the same package to every site. That is also the substitute for the rep
 the release does not ship.
 
 The alternative is to not use this topology for anything you author. **Scale-out of the site model
-(§9.1) does not have this problem at all** — it has one repository and mutates it freely; its
-constraint is the opposite one, that all repository load converges on the site server (§6.1). So:
+([§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)) does not have this problem at all** — it has one repository and mutates it freely; its
+constraint is the opposite one, that all repository load converges on the site server ([§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts)). So:
 authoring belongs on a single-site deployment, and a Web-Tier list of sites is a read/serve
 topology.
 
@@ -1529,12 +1531,12 @@ address they advertise. That is compatible with containers, but it moves the pro
 "configure a host" to "make an address resolvable", and MapGuide is stricter about that than most
 software.
 
-> **Which of the two topologies to actually build.** §9.3.3 shows the site-server-plus-workers shape,
+> **Which of the two topologies to actually build.** [§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) shows the site-server-plus-workers shape,
 > because that is the shape the shipped help text describes and the one almost everyone has in mind.
 > Per [§9.1.1](#911-why-the-split-does-not-work) it **cannot serve more than one request per cached
 > resource**, so the containers in it are only useful singly. The topology that works in containers is
-> the one in §9.3.4: one compose project per **complete** site (§9.3.3 applied with
-> `MG_IS_SITE_SERVER=1` and no workers), joined by a Web Tier that lists them. Read §9.3.3 as "how to
+> the one in [§9.3.4](#934-the-multi-site-list-and-the-web-tier-in-containers-92-in-containers): one compose project per **complete** site ([§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) applied with
+> `MG_IS_SITE_SERVER=1` and no workers), joined by a Web Tier that lists them. Read [§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) as "how to
 > containerise a site", not as "how to containerise a site and its workers".
 
 #### 9.3.1 Three container traps that do not exist on bare metal
@@ -1580,11 +1582,11 @@ server-list push go over the **admin** port, and service proxying over the **sit
 
 All three must be reachable **within** the stack. Only the Web Tier's need publishing to the host.
 
-**One consequence of §9.1 to carry over:** the installer can only produce a *site* server, because
+**One consequence of [§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work) to carry over:** the installer can only produce a *site* server, because
 `--server-ip` writes the same value to `MachineIp` and `SiteConnectionProperties.IpAddress`
 ([install.sh:681](../templates/distros/ubuntu/install.sh#L681) — two `sed` lines, one per key). That
-happens to be exactly the site-server rule from §2.3, so a support-server image needs a post-install
-override of `SiteService` and the site address. §9.3.3 does that in the entrypoint.
+happens to be exactly the site-server rule from [§2.3](#23-site-server-vs-support-server-is-decided-by-one-property), so a support-server image needs a post-install
+override of `SiteService` and the site address. [§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) does that in the entrypoint.
 
 #### 9.3.2 What this repo does and does not give you today
 
@@ -1745,7 +1747,7 @@ volumes:
 Three things this stack deliberately does *not* do:
 
 - **The workers are not in the site yet.** The site server's list is authoritative and it rejects a
-  registration from a server it does not know (§3.4), so a worker will retry every 60 s forever and
+  registration from a server it does not know ([§3.4](#34-registration-is-asymmetric--the-site-servers-list-is-authoritative)), so a worker will retry every 60 s forever and
   serve nothing until the site knows it. Add it, either by pre-seeding the site server's config —
 
   ```
@@ -1759,18 +1761,18 @@ Three things this stack deliberately does *not* do:
   ```
 
   — or by calling `MgSite::AddServer` once from a client. The identifier is any unique token used as
-  the section suffix; `AddServer` generates a UUID when you do not supply one (§5.2). This is also
+  the section suffix; `AddServer` generates a UUID when you do not supply one ([§5.2](#52-where-the-list-is-persisted)). This is also
   why `docker compose up --scale mg-worker=3` does not scale the site — a new container is not a new
   site member, and its address is not stable enough to have been pre-registered.
 - **The repository is not shared.** `mg-site-repositories` is a named volume attached to one
   container. Do not reach for a shared bind mount to "make scaling easier": that is the corruption
-  case from §6.1.
-- **Nothing rebalances.** The balancers are in-process (§3.2, §4.2); the orchestrator's notion of
+  case from [§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts).
+- **Nothing rebalances.** The balancers are in-process ([§3.2](#32-selection-is-plain-round-robin-and-it-has-no-feedback-signal), [§4.2](#42-selection)); the orchestrator's notion of
   health is invisible to them.
 
 #### 9.3.4 The multi-site list and the Web Tier in containers (§9.2 in containers)
 
-Two site stacks, each §9.3.3 with its own `mg-site` and its own `mg-site-repositories` volume — but
+Two site stacks, each [§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) with its own `mg-site` and its own `mg-site-repositories` volume — but
 on **one shared network with distinct fixed IPs**, because a Web Tier has to reach both:
 
 ```sh
@@ -1817,7 +1819,7 @@ networks:
 
 The Web Tier's `IPAddress` list lives in its own `webconfig.ini`
 (`<prefix>/webserverextensions/www/webconfig.ini` on install —
-[install.sh:687](../templates/distros/ubuntu/install.sh#L687)) and is where §4.1's undocumented
+[install.sh:687](../templates/distros/ubuntu/install.sh#L687)) and is where [§4.1](#41-ipaddress-is-a-list-not-an-address)'s undocumented
 comma-separated list goes:
 
 ```
@@ -1828,17 +1830,17 @@ FailoverRetryTime                  = 60
 IpAddress                          = 172.28.0.10,172.28.0.11
 ```
 
-Because each site has its own repository and its own users (§9.2, §6.2), **this stack can serve but
+Because each site has its own repository and its own users ([§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling), [§6.2](#62-sessions-are-owned-and-pinned)), **this stack can serve but
 not author.** Publishing content means applying the same `ApplyResourcePackage` to the `mg-site` of
-each site, and creating users in each — the container expression of §9.2's "treat the repository as a
+each site, and creating users in each — the container expression of [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)'s "treat the repository as a
 deployment artifact".
 
 #### 9.3.5 Volumes, ownership and engine differences
 
 - **Only the site server needs a repository volume.** Support servers proxy their resource calls
-  (§3.3); they need `Logs`/`Temp`, and their own tile cache volume if they host `TileService`
-  (§6.3). Their repositories are never opened, which is why `ResourceService = 0` on a worker is
-  mandatory rather than optional (§9.1).
+  ([§3.3](#33-a-service-the-local-server-does-not-host-is-proxied-to-a-peer)); they need `Logs`/`Temp`, and their own tile cache volume if they host `TileService`
+  ([§6.3](#63-the-tile-cache-is-per-server)). Their repositories are never opened, which is why `ResourceService = 0` on a worker is
+  mandatory rather than optional ([§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)).
 - **Named volumes, not shared bind mounts**, for anything under `Repositories/`.
 - **SELinux and rootless podman.** Every script in this repo resolves the engine through
   `container_engine.sh` and appends `$DOCKER_VOLUME_OPT` (`:z`) to host-path mounts, because the same
@@ -1847,22 +1849,22 @@ deployment artifact".
   compose the equivalents are `userns_mode: keep-id` for podman and an explicit `:z` on any bind
   mount; the named volumes above avoid the question entirely.
 - **Same image for every site member.** Registration serialises `MgServerInformation` between
-  servers (§3.4), so mixing builds inside one site is not a supported arrangement. Pin a digest.
+  servers ([§3.4](#34-registration-is-asymmetric--the-site-servers-list-is-authoritative)), so mixing builds inside one site is not a supported arrangement. Pin a digest.
 - **Startup order does not matter much.** A worker that comes up before the site server just retries
-  registration every 60 s (§3.5), so `depends_on` is a convenience rather than a requirement.
+  registration every 60 s ([§3.5](#35-startup-retry-and-failover)), so `depends_on` is a convenience rather than a requirement.
 
 #### 9.3.6 What containers do not change
 
-The site server is still a single point of failure with no failover (§8). Losing a worker still
+The site server is still a single point of failure with no failover ([§8](#8-verdict-what-can-and-cannot-be-scaled)). Losing a worker still
 drains its queues only after the first failed call, and re-admission is still polled rather than
-event-driven (§3.5). Sessions are still pinned by the session id, so a session whose owner container
+event-driven ([§3.5](#35-startup-retry-and-failover)). Sessions are still pinned by the session id, so a session whose owner container
 is replaced — even with the same IP — is gone unless the session repository survived on a volume
-(§4.3, §6.2). And the balancers still see none of the orchestrator's health or load data (§6.5).
+([§4.3](#43-session-affinity-is-encoded-in-the-session-id), [§6.2](#62-sessions-are-owned-and-pinned)). And the balancers still see none of the orchestrator's health or load data ([§6.5](#65-there-is-no-load-aware-balancing-anywhere)).
 
 ### 9.4 Data setup for a load-balanced deployment
 
 This is the part of a multi-instance deployment that is easiest to get wrong, because the failure mode
-of a misconfigured path is not an error — it is a different answer. §6.7 establishes that the
+of a misconfigured path is not an error — it is a different answer. [§6.7](#67-what-a-single-instance-mental-model-gets-wrong) establishes that the
 repository must be identical everywhere; this section is about the *data* the repository points at,
 and where it should live so that N instances read the same bytes.
 
@@ -1882,7 +1884,7 @@ So the choice when publishing file-based data is:
   instance's repository holds only the token. **One copy of the data for N instances.** This is the
   only mechanism in MapGuide that deduplicates file-based data.
 - **Resource data** (the file stored in the repository) → the repository holds the bytes, so there are
-  N copies in N repositories, and keeping them in step is the package/copy exercise from §9.2.
+  N copies in N repositories, and keeping them in step is the package/copy exercise from [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling).
 
 The practical consequence: **store the least possible in the repository and the most possible behind
 an alias.** A FeatureSource resource is a few hundred bytes of XML either way; the gigabyte of shapefiles
@@ -1942,9 +1944,9 @@ whole approach**, and it is why the alias set belongs in the same configuration 
 Portable (mg-desktop) tree, not on the server. On a MapGuide Server an alias is set either in
 `[UnmanagedDataMappings]` or through the Site Administrator's **External Files** page, which writes to
 **one** server ([serverdatafunctions.php:908](../mapguide/MgDev/Web/src/mapadmin/serverdatafunctions.php#L908),
-§5.5). One piece of good news: this section refreshes **live** — `MgServerManager` intercepts it and
+[§5.5](#55-does-an-administrative-change-apply-to-all-servers)). One piece of good news: this section refreshes **live** — `MgServerManager` intercepts it and
 calls `RefreshUnmanagedDataMappings` ([ServerManager.cpp:325](../mapguide/MgDev/Server/src/Common/Manager/ServerManager.cpp#L325)) —
-so aliases can be changed without restarting, which is not true of most of the config (§5.4).
+so aliases can be changed without restarting, which is not true of most of the config ([§5.4](#54-bringing-services-up-and-down-without-a-restart)).
 
 #### 9.4.4 Recommended shape
 
@@ -1958,11 +1960,11 @@ For a load-balanced deployment, in order of preference:
    Same properties, without the image rebuild. Mount it read-only (`:ro`) so a misbehaving provider
    cannot write to it.
 3. **Genuinely mutable data — an RDBMS FeatureSource.** This is the only case where shared mutability
-   is actually safe, and it is the case §6.7's model already grants. The connection string needs no
+   is actually safe, and it is the case [§6.7](#67-what-a-single-instance-mental-model-gets-wrong)'s model already grants. The connection string needs no
    alias because the host is already symbolic.
 4. **Avoid: a shared read-write volume holding SDF/SHP/SQLite accessed by several instances.** SDF and
    SHP are not designed for concurrent multi-writer access, and over a network filesystem this is the
-   §6.1 hazard one layer down. If file-based data must be written, write it from one instance and treat
+   [§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts) hazard one layer down. If file-based data must be written, write it from one instance and treat
    the others as readers.
 
 Two supporting details:
@@ -1972,7 +1974,7 @@ Two supporting details:
   and is exposed both as a MapAgent operation
   ([openapi.yaml:1513](./openapi.yaml)) and in the Site Administrator. It is a useful way to *compare*
   instances: point it at the same alias on each and diff the listings.
-- **The FDO connection pool is keyed on the resolved string** (§6.4), per process — so aliases do not
+- **The FDO connection pool is keyed on the resolved string** ([§6.4](#64-caches-and-pools-are-per-process)), per process — so aliases do not
   create any cross-instance pool coordination, and two instances with different alias values simply
   keep separate pools. Nothing detects the difference.
 
@@ -1991,7 +1993,7 @@ used from several processes at once. FDO has a capability for exactly this —
 | `OSGeo.OGR` | vector files | **`false`** ([OgrProvider.h:149](../fdo/Providers/OGR/Src/Provider/OgrProvider.h#L149)) | **`false`** ([:151](../fdo/Providers/OGR/Src/Provider/OgrProvider.h#L151)) | — |
 | MySQL / SQL Server Spatial / PostGIS | a database server | `true` | **`true`** ([FdoRdbmsConnectionCapabilities.cpp:113](../fdo/Providers/GenericRdbms/Src/Fdo/Capability/FdoRdbmsConnectionCapabilities.cpp#L113), inherited by PostGIS) | — |
 
-So the boundary is exactly where §6.7 puts it, and the providers themselves declare it: **file-based
+So the boundary is exactly where [§6.7](#67-what-a-single-instance-mental-model-gets-wrong) puts it, and the providers themselves declare it: **file-based
 data supports multi-process *reads* and does not support multi-process *writes*; only the RDBMS
 providers claim multi-user write.** Two of them go further and also declare `SupportsLocking() == false`
 (SDF, SHP), which means there is not even a lock protocol to negotiate — nothing coordinates two
@@ -2048,7 +2050,7 @@ Why read-only sharing nonetheless needs one caveat — three findings from the s
    per operation instead of a failure. Better than corruption, worse than detection.
 
 **The net effect for a load-balanced deployment:** reads from a shared read-only mount are supported,
-and the providers handle the read-only downgrade for you (§9.5 builds exactly that); writes are not
+and the providers handle the read-only downgrade for you ([§9.5](#95-reference-implementation-one-physical-data-set-across-n-instances) builds exactly that); writes are not
 supported, by the providers' own declaration, and a write attempt against shared read-only data will
 fail at write time rather than at connect.
 
@@ -2062,7 +2064,7 @@ data you do not need to mutate, a read-only image layer plus a portable alias be
 filesystem on both safety and simplicity.
 
 On the concurrency question specifically: **every file-based FDO provider declares
-`SupportsMultiUserWrite() == false`, and only the RDBMS providers declare `true`** (§9.4.5). Reads from
+`SupportsMultiUserWrite() == false`, and only the RDBMS providers declare `true`** ([§9.4.5](#945-provider-concurrency-the-providers-answer-this-themselves)). Reads from
 several processes are fine; writes are not supported, and SDF and SHP additionally declare
 `SupportsLocking() == false`, so nothing even coordinates concurrent writers. That is the providers'
 own statement of the invariant this whole document has been circling: file-based data is read-only in a
@@ -2070,7 +2072,7 @@ multi-instance deployment, and mutability belongs to a shared RDBMS.
 
 ### 9.5 Reference implementation: one physical data set across N instances
 
-This is §9.4 turned into something runnable — N balanced MapGuide instances sharing **exactly one**
+This is [§9.4](#94-data-setup-for-a-load-balanced-deployment) turned into something runnable — N balanced MapGuide instances sharing **exactly one**
 set of flat data files, by bind-mounting the same directory read-only into every instance and pointing
 a single alias name at it.
 
@@ -2100,15 +2102,15 @@ Three things are shared and one is not:
 - **shared**: the flat data (one directory, mounted read-only N times), the token name in the
   repository (`%MG_DATA_PATH_ALIAS[REFDATA]%`), and the mount path (`/srv/refdata`) — the alias and the
   mount must agree, and agreeing on *both* is what makes the bytes identical.
-- **not shared**: the repositories. N complete sites means N repositories (§9.2), each holding the same
+- **not shared**: the repositories. N complete sites means N repositories ([§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)), each holding the same
   small XML resources referencing that token. Deduplicating the repository is not possible; keeping it
   tiny is.
 
 #### 9.5.1 The entrypoint addition
 
-Extend the §9.3.3 entrypoint to render the alias from the environment, so the alias set is identical by
+Extend the [§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) entrypoint to render the alias from the environment, so the alias set is identical by
 construction rather than by discipline — this is the control that removes the "wrong alias fails
-silently" hazard of §9.4.3:
+silently" hazard of [§9.4.3](#943-the-three-things-that-bite):
 
 ```sh
 # appended to mgserver-entrypoint.sh, after the serverconfig.ini patches
@@ -2130,7 +2132,7 @@ the closing token.
 
 #### 9.5.2 The compose stack
 
-Builds on §9.3.2 (image) and §9.3.3 (entrypoint, fixed IPs, `extra_hosts`):
+Builds on [§9.3.2](#932-what-this-repo-does-and-does-not-give-you-today) (image) and [§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) (entrypoint, fixed IPs, `extra_hosts`):
 
 ```yaml
 version: "3"
@@ -2208,7 +2210,7 @@ volumes:
   mg-b-temp:
 ```
 
-The Web Tier's `webconfig.ini` then lists every site (§9.3.4):
+The Web Tier's `webconfig.ini` then lists every site ([§9.3.4](#934-the-multi-site-list-and-the-web-tier-in-containers-92-in-containers)):
 
 ```
 [GeneralProperties]
@@ -2226,8 +2228,8 @@ Notes on the shape:
   container, then mount it read-only everywhere.)
 - **The alias and the mount path are the same string in every service**, which is the whole trick. An
   instance with a different `MG_REFDATA_DIR` would resolve the same FeatureSource to different bytes
-  (§9.4.3) — this is the failure the shared environment block exists to make impossible.
-- **Repositories stay per-instance** and stay small; §9.2's immutability discipline applies to them.
+  ([§9.4.3](#943-the-three-things-that-bite)) — this is the failure the shared environment block exists to make impossible.
+- **Repositories stay per-instance** and stay small; [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)'s immutability discipline applies to them.
 
 #### 9.5.3 The resources that go in the repositories
 
@@ -2279,20 +2281,20 @@ referencing the same alias, resolving to the same physical files.
 
 | Operation | Works? | Why |
 |---|---|---|
-| Render maps from the shared flat data | **Yes** | read-only access; the providers downgrade to read-only automatically (§9.4.5) |
+| Render maps from the shared flat data | **Yes** | read-only access; the providers downgrade to read-only automatically ([§9.4.5](#945-provider-concurrency-the-providers-answer-this-themselves)) |
 | Query features from the shared flat data | **Yes** | same |
-| Serve tiles built from it | **Yes** | each instance keeps its own tile cache (§6.3) |
-| **Insert/update/delete** against a flat FeatureSource | **No** | every file-based provider declares `SupportsMultiUserWrite() == false`, and the mount is read-only — the failure surfaces at write time, not at connect (§9.4.5) |
+| Serve tiles built from it | **Yes** | each instance keeps its own tile cache ([§6.3](#63-the-tile-cache-is-per-server)) |
+| **Insert/update/delete** against a flat FeatureSource | **No** | every file-based provider declares `SupportsMultiUserWrite() == false`, and the mount is read-only — the failure surfaces at write time, not at connect ([§9.4.5](#945-provider-concurrency-the-providers-answer-this-themselves)) |
 | Add a new flat file and have all instances see it | **Yes** | it is the same directory; nothing to propagate |
 | Change an existing flat file safely | **Caution** | all N instances hold it open; replacing it under them is a read-while-write race. Publish a new file and repoint, or take the stack down |
-| Author resources | **Per site** | §9.2: publish to all N, do not edit one |
-| Mutate feature data | **Use an RDBMS** | the only shared-mutable option that is supported (§6.7, §9.4.4) |
+| Author resources | **Per site** | [§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling): publish to all N, do not edit one |
+| Mutate feature data | **Use an RDBMS** | the only shared-mutable option that is supported ([§6.7](#67-what-a-single-instance-mental-model-gets-wrong), [§9.4.4](#944-recommended-shape)) |
 
 The one genuinely awkward case is **updating the data in place**. Because the volume is the source of
 truth for all N instances at once, there is no way to swap a file atomically while everyone is reading
 it. The practical options are to publish a new file name and update the FeatureSource resource (a
 package apply per site), or to accept a maintenance window. Making the data part of the *image* instead
-— §9.4.4's first preference — turns that into an ordinary image roll, at the cost of N copies on disk
+— [§9.4.4](#944-recommended-shape)'s first preference — turns that into an ordinary image roll, at the cost of N copies on disk
 and a rebuild per data change. Choose per data set: a reference basemap that changes quarterly suits
 the image; a nightly-refreshed extract suits the shared volume.
 
@@ -2304,10 +2306,10 @@ Four checks, in order — the first two need no MapGuide at all:
    `docker compose exec mg-site-b ls -i /srv/refdata/roads.sdf` from two different instances. Identical
    inode numbers confirm a shared mount rather than a copy.
 2. **Read-only everywhere.** `docker compose exec mg-site-a touch /srv/refdata/x` must fail with
-   `Read-only file system`. This is the guard that keeps §9.4.5's write restrictions honest.
+   `Read-only file system`. This is the guard that keeps [§9.4.5](#945-provider-concurrency-the-providers-answer-this-themselves)'s write restrictions honest.
 3. **The alias resolves on every instance.** `ENUMERATEUNMANAGEDDATA` with `PATH=[REFDATA]` on each
    site ([openapi.yaml:1513](./openapi.yaml)) should list the same files; a missing alias would show as
-   an unsubstituted token, a *differently*-set alias as a different listing (§9.4.3).
+   an unsubstituted token, a *differently*-set alias as a different listing ([§9.4.3](#943-the-three-things-that-bite)).
 4. **The same read works everywhere.** Render the same map against each site in turn with one session
    id and confirm identical output — then confirm the same request against a site whose
    `MG_REFDATA_DIR` has been deliberately altered *fails*, which is the drift case made visible. This
@@ -2443,7 +2445,7 @@ or an offline batch job walking the tile set — and `COPY` it into the server i
 `[TileServiceProperties] TileCachePath` points to. Each container then gets the image layer read-only
 *plus its own writable layer*, which is exactly the arrangement that works:
 
-- the seeded tiles are shared on disk (deduped by the image layer, as in §9.4.4) with no cross-process
+- the seeded tiles are shared on disk (deduped by the image layer, as in [§9.4.4](#944-recommended-shape)) with no cross-process
   coordination needed at all;
 - a cache **hit** is served straight from the shared layer;
 - a cache **miss** renders and writes into that container's own writable layer, so the write is a
@@ -2483,13 +2485,13 @@ wasted CPU.
 ## 10. Improvements to better support load-balanced deployments
 
 Every defect this analysis turned up, ranked by effort. Three tiers, and two pivots worth naming up
-front: **M1 is the single change that would revive the site topology of §9.1**, and **A1 is the change
+front: **M1 is the single change that would revive the site topology of [§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)**, and **A1 is the change
 that would make instances interchangeable** — most of tier 3 is either a consequence of A1 or a
 workaround for its absence.
 
 | # | Improvement | Effort | Value for L-B | Risk | Where |
 |---|---|---|---|---|---|
-| E1 | Add the four missing `throw`s | hours | High — unblocks `DisableAuthoring`, fixes 2 crash paths | very low | Web tier (§10.1) |
+| E1 | Add the four missing `throw`s | hours | High — unblocks `DisableAuthoring`, fixes 2 crash paths | very low | Web tier ([§10.1](#101-easy-wins)) |
 | E2 | Non-mutating operation lookup | minutes | Medium — removes unbounded memory growth | very low | `HttpRequest.cpp` |
 | E3 | Document the `IpAddress` list | hours | High — the capability is real but undiscoverable | none | `webconfig.ini` |
 | E4 | Ship a `[SupportServers]` skeleton | hours | Medium — makes the topology discoverable | none | `serverconfig.ini` |
@@ -2497,19 +2499,19 @@ workaround for its absence.
 | E6 | Warn on service/repository misconfiguration at startup | hours | High — turns silent misconfig into a log line | low | `ServerManager` |
 | E7 | Un-hide the tile lock knobs | hours | Medium | none | `serverconfig.ini` |
 | E8 | Promote the session-affinity assert out of `_DEBUG` | hours | Medium — it is a real invariant | low | `SessionCache.cpp` |
-| E9 | Document per-instance behaviour as deployment guidance | days | High — §5.5/§6.7 are drift problems | none | docs + in-product help |
+| E9 | Document per-instance behaviour as deployment guidance | days | High — [§5.5](#55-does-an-administrative-change-apply-to-all-servers)/[§6.7](#67-what-a-single-instance-mental-model-gets-wrong) are drift problems | none | docs + in-product help |
 | M5 | Deployment-validation operation | days | High — makes drift detectable | low | new MapAgent op |
 | M2 | Harden the tile-cache lock for cross-process use | days | Medium — makes a shared cache safe | medium | `TileCacheDefault*` |
-| M3 | Port the alias management API to the server | days | High — enables config-as-code for §9.4 | low | port from `Portable/` |
-| M4 | Warn on an unresolvable alias token | hours | High — §9.4.3's silent failure | low | `UnmanagedDataManager` |
+| M3 | Port the alias management API to the server | days | High — enables config-as-code for [§9.4](#94-data-setup-for-a-load-balanced-deployment) | low | port from `Portable/` |
+| M4 | Warn on an unresolvable alias token | hours | High — [§9.4.3](#943-the-three-things-that-bite)'s silent failure | low | `UnmanagedDataManager` |
 | M7 | Guard the NULL repository statics | hours | Medium — converts UB into a diagnosis | low | `ServerResourceService` |
 | M6 | Make `MetaTileLockMethod` work or refuse it | days | Low–Medium | medium | `MetatileLockUtil` |
 | M8 | Populate or remove `m_externalServerMap` | days | Low | low | `LoadBalanceManager` |
-| **M1** | **Route permission checks through the interface** | **days** | **Pivotal — revives §9.1's topology** | **medium** | `CacheManager` + proxy + new op |
+| **M1** | **Route permission checks through the interface** | **days** | **Pivotal — revives [§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)'s topology** | **medium** | `CacheManager` + proxy + new op |
 | A5 | Load-aware balancing | weeks | Medium — uses stats that already exist | medium | both balancers |
 | A5b | Dynamic rebalancing by load | weeks | High | high | load manager + routing |
 | A6 | Cross-site change notification | weeks | High for multi-site | medium | `LoadBalanceManager` |
-| A4 | Cluster-scoped configuration management | weeks | High — removes §5.5 entirely | high | new subsystem |
+| A4 | Cluster-scoped configuration management | weeks | High — removes [§5.5](#55-does-an-administrative-change-apply-to-all-servers) entirely | high | new subsystem |
 | A3 | Session sharing / replication | weeks+ | High — sessions survive instance loss | high | session cache + repo |
 | A7 | Coordination substrate | months | Enabling — prerequisite for A1/A2/A4 | high | new |
 | A1 | Repository replication or pluggable resource store | months+ | **Transformative** | very high | resource service |
@@ -2529,8 +2531,8 @@ workaround for its absence.
 written up with reproduction steps in
 [mapguide-web-tier-dead-guards-handoff.md](./mapguide-web-tier-dead-guards-handoff.md). Two of the four
 are crashes; one makes `[AgentProperties] DisableAuthoring`/`DisableWms`/`DisableWfs` actually work,
-which matters here because §6.6 establishes they are the *only* server-side clamp on authoring — and
-§9.2's multi-site topology depends on authoring being controlled by policy.
+which matters here because [§6.6](#66-nothing-makes-a-repository-read-only-and-the-one-switch-that-tried-is-inert) establishes they are the *only* server-side clamp on authoring — and
+[§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)'s multi-site topology depends on authoring being controlled by policy.
 
 **E2 — Non-mutating operation lookup.** `httpClassCreators[OperationName]` on line
 [326](../mapguide/MgDev/Web/src/HttpHandler/HttpRequest.cpp#L326) inserts a null entry for an unknown key,
@@ -2540,28 +2542,28 @@ anyway.
 **E3 — Document `[SiteConnectionProperties] IpAddress` as a list.** It *is* parsed as a comma-separated
 list ([SiteManager.cpp:258](../mapguide/MgDev/Common/MapGuideCommon/Services/SiteManager.cpp#L258)), but
 `webconfig.ini` documents it in the singular
-([webconfig.ini:117](../mapguide/MgDev/Web/src/webconfig.ini#L117)) — the "hint" of §4.1. Worth
+([webconfig.ini:117](../mapguide/MgDev/Web/src/webconfig.ini#L117)) — the "hint" of [§4.1](#41-ipaddress-is-a-list-not-an-address). Worth
 documenting at the same time: the multi-server `FailoverRetryTime = 60` guidance, and that sessions are
 pinned to whichever entry answered.
 
 **E4 — Ship a commented `[SupportServers]` skeleton in `serverconfig.ini`.** The section is *absent*
-from the shipped file (§5.2) and is only created by `AddServer`. Shipping it commented, with the
+from the shipped file ([§5.2](#52-where-the-list-is-persisted)) and is only created by `AddServer`. Shipping it commented, with the
 `Identifiers`/`Name`/`IpAddress` shape, makes the whole site model discoverable to someone reading
 config — which is how most operators will meet it.
 
 **E5 — Correct `MgMetatileLockUtil`'s doc comment.** It says *"helper class for file-based locking"*
 ([MetatileLockUtil.h:23](../mapguide/MgDev/Server/src/Services/Tile/MetatileLockUtil.h#L23)) and uses two
 in-process statics. Whoever tries to share a tile cache will read that comment first and be misled — as
-this analysis nearly was (§9.6.2, defect 4).
+this analysis nearly was ([§9.6.2](#962-the-four-reasons-it-still-does-not-work), defect 4).
 
 **E6 — Warn at startup on misconfiguration.** Three cases that are currently silent and each cost an
-operator an afternoon: a non-site server with `ResourceService = 1` (§9.1's trap), a site server with an
+operator an afternoon: a non-site server with `ResourceService = 1` ([§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)'s trap), a site server with an
 empty support-server list, and a server whose `TileCachePath` is not writable. An `ACE_DEBUG` warning
 alongside the existing `MG_LOG_SYSTEM_ENTRY(LM_ERROR, …)` calls in `ServerManager` would cost little.
 
 **E7 — Un-hide the tile-cache lock knobs.** `CreationCutoffTime` and `PollingInterval` are marked *"for
 internal use only"* ([ConfigProperties.cpp:402](../mapguide/MgDev/Common/MapGuideCommon/System/ConfigProperties.cpp#L402))
-even though they control whether a slow tile gets its lock deleted (§9.6.2, defect 3). Document them as
+even though they control whether a slow tile gets its lock deleted ([§9.6.2](#962-the-four-reasons-it-still-does-not-work), defect 3). Document them as
 tunable, with the trade-off.
 
 **E8 — Promote the session-affinity assert out of `_DEBUG`.** `MgSessionCache::GetSessionInfo` validates
@@ -2570,17 +2572,17 @@ that a session belongs to this server only under `#ifdef _DEBUG`
 the mismatch proceeds to a confusing `MgSessionExpiredException`. Making it a logged warning in Release
 and an exception under an opt-in flag would surface mis-routed sessions where they happen.
 
-**E9 — Document per-instance behaviour in the product's own help.** §5.5 (nothing propagates except the
-server list and service flags) and §6.7 (the per-instance checklist) are the two things a load-balanced
+**E9 — Document per-instance behaviour in the product's own help.** [§5.5](#55-does-an-administrative-change-apply-to-all-servers) (nothing propagates except the
+server list and service flags) and [§6.7](#67-what-a-single-instance-mental-model-gets-wrong) (the per-instance checklist) are the two things a load-balanced
 operator most needs and cannot currently find anywhere in the shipped documentation. The same pages that
-recommend the unworkable service split (§7, drift 5) should say which configuration is per-server.
+recommend the unworkable service split ([§7](#7-documented-capability-vs-code-the-five-drifts), drift 5) should say which configuration is per-server.
 
 ### 10.2 Moderate — contained, additive
 
 **M1 — Route permission checks through the interface instead of `dynamic_cast`. Pivotal.**
 `MgCacheManager::CheckPermission` casts to the concrete `MgServerResourceService` and throws when it
 fails ([CacheManager.cpp:151](../mapguide/MgDev/Server/src/Common/Manager/CacheManager.cpp#L151)), which
-is why no support server can serve a mapping or rendering request (§9.1.1). The interface already has the
+is why no support server can serve a mapping or rendering request ([§9.1.1](#911-why-the-split-does-not-work)). The interface already has the
 right method — `MgResourceService::HasPermission` — it is just unimplemented on the proxy
 ([ResourceService.cpp:243](../mapguide/MgDev/Common/PlatformBase/Services/ResourceService.cpp#L243)) and
 unused by the cache manager. The change is four parts:
@@ -2595,9 +2597,9 @@ unused by the cache manager. The change is four parts:
 
 The site server evaluates the permission locally, where the repository is, so the result is authoritative
 — the per-instance permission cache becomes an optimisation rather than a correctness requirement. This
-is the only route to §9.1's topology that does not require A1.
+is the only route to [§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work)'s topology that does not require A1.
 
-**M2 — Harden the tile-cache lock for cross-process use.** Two independent fixes to the §9.6.2 defects:
+**M2 — Harden the tile-cache lock for cross-process use.** Two independent fixes to the [§9.6.2](#962-the-four-reasons-it-still-does-not-work) defects:
 create the lock atomically (`open(lockPathname, O_CREAT|O_EXCL)`, so a racing peer gets `EEXIST` rather
 than silently truncating), and write tiles via temp-file-plus-`rename()` so a reader can never observe a
 partial image. `MgByteSink::ToFile` already special-cases a *temporary* file source by renaming
@@ -2607,9 +2609,9 @@ metadata question remain — but it turns "unsafe" into "safe but still not the 
 
 **M3 — Port the alias management API to the server.** `AddAliasMapping` exists only in
 `Portable/MgPortable` ([UnmanagedDataManager.cpp:393](../mapguide/MgDev/Portable/MgPortable/Services/Resource/UnmanagedDataManager.cpp#L393)),
-so on a server an alias is a file edit per instance (§9.4.3, caveat 3). Adding
+so on a server an alias is a file edit per instance ([§9.4.3](#943-the-three-things-that-bite), caveat 3). Adding
 `AddAliasMapping`/`DeleteAliasMapping`/`EnumerateAliasMappings` to the server resource service makes the
-alias set programmatically identical across N instances — which is the control §9.5.1 has to fake with
+alias set programmatically identical across N instances — which is the control [§9.5.1](#951-the-entrypoint-addition) has to fake with
 `sed`.
 
 **M4 — Warn when an alias token cannot be resolved.** Today the token is left verbatim
@@ -2620,11 +2622,11 @@ time turns a two-hour diagnosis into a log line — and it is the cheap half of 
 **M5 — A deployment-validation operation.** A new MapAgent operation (or a section added to
 `GETSITEINFO`) that reports, per server: service flags, `TileCachePath`, repository paths, the alias set
 (or a hash of it), product version, and the `[HostProperties]` set. Both of this document's silent-failure
-classes — configuration drift (§5.5) and alias drift (§9.4.3) — are solved by being able to ask. It is
+classes — configuration drift ([§5.5](#55-does-an-administrative-change-apply-to-all-servers)) and alias drift ([§9.4.3](#943-the-three-things-that-bite)) — are solved by being able to ask. It is
 read-only, additive, and makes E1's `DisableAuthoring` state observable too.
 
 **M6 — Make `MetaTileLockMethod` work, or refuse it.** The parameter is documented as selecting a
-file-based lock but selects an in-process one (§9.6.2, defect 4), and its non-default value makes
+file-based lock but selects an in-process one ([§9.6.2](#962-the-four-reasons-it-still-does-not-work), defect 4), and its non-default value makes
 cross-process behaviour *worse*. Either implement it with real inter-process locking or reject/warn on a
 non-zero value so nobody sets it thinking it helps.
 
@@ -2638,14 +2640,14 @@ undefined behaviour into a diagnosis, and makes a misconfigured support server e
 **M8 — Populate or remove `m_externalServerMap`.** It is declared, documented *"Other servers at
 different sites"*, freed in the destructor, and never filled
 ([LoadBalanceManager.h:134](../mapguide/MgDev/Server/src/Common/Manager/LoadBalanceManager.h#L134)). As a
-member it advertises multi-site awareness that does not exist (§9.2). Either implement it (A6) or delete
+member it advertises multi-site awareness that does not exist ([§9.2](#92-several-complete-sites-behind-one-web-tier-replication-not-scaling)). Either implement it (A6) or delete
 it, so the next reader is not misled as this analysis was.
 
 ### 10.3 Major — architectural
 
 **A1 — Repository replication, or a pluggable resource store. Transformative.** The single constraint
 behind almost every limitation in this document is that the repository is a Berkeley DB XML environment
-opened by exactly one process (§6.1). Three shapes, in increasing fidelity to "interchangeable
+opened by exactly one process ([§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts)). Three shapes, in increasing fidelity to "interchangeable
 instances":
 
 - **a caching proxy in front of one authority** — keep the single writer, add replicas that forward
@@ -2662,43 +2664,43 @@ second one is actively refused (*"There are more than one Site servers within a 
 Failover needs A1 plus A7.
 
 **A3 — Session sharing or replication.** Sessions are pinned by the session id and lost with their host
-(§4.3, §6.2). Making them survive needs either a shared session store or replication plus the ability to
+([§4.3](#43-session-affinity-is-encoded-in-the-session-id), [§6.2](#62-sessions-are-owned-and-pinned)). Making them survive needs either a shared session store or replication plus the ability to
 re-route a session — which in turn changes the affinity model the whole client side is built on.
 One part of that state does not need replicating at all: **selection sets** are already serialized as
 documents and are only kept server-side for historical reasons. Removing them from the session is
 explored in [mapguide-stateless-selection-handoff.md](./mapguide-stateless-selection-handoff.md).
 
-**A4 — Cluster-scoped configuration management.** §5.5 is unambiguous: nothing propagates except the
+**A4 — Cluster-scoped configuration management.** [§5.5](#55-does-an-administrative-change-apply-to-all-servers) is unambiguous: nothing propagates except the
 server list and service flags. Pushing arbitrary settings to all members would delete a whole class of
-drift, and would need the cross-member broadcast that currently stops at a site's boundary (§3.6).
+drift, and would need the cross-member broadcast that currently stops at a site's boundary ([§3.6](#36-resource-change-notification-cache-invalidation-across-servers)).
 
 **A5 — Load-aware balancing, and then dynamic rebalancing.** Two steps, because they have different risk
 profiles. *A5 first*: both balancers are plain round-robin while ignoring the CPU, queue-depth and
-uptime figures `GETSITEINFO` already publishes (§3.2, §6.5) — using local observations to weight
+uptime figures `GETSITEINFO` already publishes ([§3.2](#32-selection-is-plain-round-robin-and-it-has-no-feedback-signal), [§6.5](#65-there-is-no-load-aware-balancing-anywhere)) — using local observations to weight
 selection is a contained change. *A5b*: rebalancing in-flight work across instances needs shared state
 and a migration story, which is A7's problem.
 
-**A6 — Cross-site resource-change notification.** §3.6's invalidation broadcast is site-local, so other
+**A6 — Cross-site resource-change notification.** [§3.6](#36-resource-change-notification-cache-invalidation-across-servers)'s invalidation broadcast is site-local, so other
 *sites* keep stale caches after a change. Extending it needs A1's identity model to know what a "site
 peer" is.
 
 **A7 — A coordination substrate.** Leader election, distributed locks, configuration gossip — the layer
-A1, A2 and A4 would all sit on. MapGuide has none of it today (§6.7), and building it is a project in
+A1, A2 and A4 would all sit on. MapGuide has none of it today ([§6.7](#67-what-a-single-instance-mental-model-gets-wrong)), and building it is a project in
 its own right rather than a change to the server.
 
 ### 10.4 If you only do three things
 
 1. **E1** — four `throw`s. It is hours of work, it fixes two crashes, and it makes the only server-side
    authoring clamp functional. The handoff document makes it mechanical.
-2. **M1** — route permission checks through the interface. It is the difference between "§9.1 describes a
+2. **M1** — route permission checks through the interface. It is the difference between "[§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work) describes a
    topology you cannot build" and "it works", and it is contained enough to be a single reviewed change.
 3. **E3 + E6 + E9** — document the list, warn on the misconfigurations, and write the per-instance
    guidance into the help. These cost almost nothing and remove the two failure modes this document
    spends most of its length warning about: undiscoverable capability, and silent drift.
 
-Everything in §10.3 is worth doing only after deciding whether MapGuide should keep the
+Everything in [§10.3](#103-major--architectural) is worth doing only after deciding whether MapGuide should keep the
 one-repository-per-site model at all. Until A1 exists, the honest answer to "can we horizontally scale
-MapGuide?" stays what §8 says: **N complete sites behind one Web Tier, with the repository treated as a
+MapGuide?" stays what [§8](#8-verdict-what-can-and-cannot-be-scaled) says: **N complete sites behind one Web Tier, with the repository treated as a
 deployment artifact — not N interchangeable workers.**
 
 ---
@@ -2724,12 +2726,12 @@ measured fact on this repo's build, in increasing cost:
    rows.
 2. **The `SiteManager` unit suite — no second server needed.**
    `templates/scripts/container/run_mapguide_tests.sh` already runs a `SiteManager` component, and
-   the suite covers §4.2 and §4.3 directly: `GetSiteCount` asserts a server sees exactly one site,
+   the suite covers [§4.2](#42-selection) and [§4.3](#43-session-affinity-is-encoded-in-the-session-id) directly: `GetSiteCount` asserts a server sees exactly one site,
    and `GetSiteConnectionPropertiesWithSession` asserts the session-id decode. Run it in the
    baseline Debug container (`./build_thin.sh --target mapguide --distro ubuntu --tag 22 --debug`,
    then `./mgserver test SiteManager` from the server's `Core` directory, or
    `./env_test_thin.sh --target mapguide --distro ubuntu22 --cpu x64`). This is the cheapest way to
-   turn §4.2/§4.3 from read-code into observed behaviour, and it needs no second MapGuide server.
+   turn [§4.2](#42-selection)/[§4.3](#43-session-affinity-is-encoded-in-the-session-id) from read-code into observed behaviour, and it needs no second MapGuide server.
 3. **Single-server baseline, no code change.** Install the built `.run` package
    (`./mapguide_image_install.sh`) and call MapAgent `GETSITEINFO`/`GETSITESTATUS`; expect **one**
    `<Server>` block. This is the control and it exercises the whole `MgSiteManager` path.
@@ -2739,43 +2741,43 @@ measured fact on this repo's build, in increasing cost:
    and that the feature is reachable from the shipped installer, with no second server required.
    The `httpyac` suite in `test/` can carry this as a new request file; the two operations are
    already in [openapi.yaml](./openapi.yaml).
-5. **Two real servers in one site — which also settles §9.1.1.** Two containers from the same image,
+5. **Two real servers in one site — which also settles [§9.1.1](#911-why-the-split-does-not-work).** Two containers from the same image,
    mutually reachable on 2810–2812, one with `SiteService = 1` and both with
-   `MachineIp`/`SiteConnectionProperties` matching §9.1. Expect the first of the following to fail
+   `MachineIp`/`SiteConnectionProperties` matching [§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work). Expect the first of the following to fail
    early, which is itself the finding:
 
    - The site server should list the worker in `EnumerateServers` and `GETSITEINFO` should report
      both. If the worker cannot be added at all, or throws `MgLogicException` on registration, that is
-     fact 4 of §9.1.1.
+     fact 4 of [§9.1.1](#911-why-the-split-does-not-work).
    - Set `RenderingService = 0` on the site server and `MappingService`/`RenderingService = 1` on the
-     worker, then **render the same map twice**. Per §9.1.1 the first render succeeds and the second
+     worker, then **render the same map twice**. Per [§9.1.1](#911-why-the-split-does-not-work) the first render succeeds and the second
      throws — `MgServiceNotAvailableException` from `MgCacheManager.CheckPermission`, or a crash a
      frame deeper if `ResourceService = 1` on the worker. This is *the* experiment: it is the
      difference between "the split is slow" and "the split does not run".
    - With `[GeneralProperties] LogsDetail = SiteService:3,MappingService:3`, the site server's log
      shows the proxy hop and the worker's shows where it stopped.
 
-   If the second render succeeds, §9.1.1 is wrong and should be corrected in place — it is the one
+   If the second render succeeds, [§9.1.1](#911-why-the-split-does-not-work) is wrong and should be corrected in place — it is the one
    claim in this document that contradicts the product's own documentation.
-6. **Confirm the administration drift (§5.3), which needs no second server.** In the Site
+6. **Confirm the administration drift ([§5.3](#53-the-site-administrator-web-application--and-what-it-no-longer-does)), which needs no second server.** In the Site
    Administrator, toggle a service checkbox for a server, save, and then read `[HostProperties]` back
    — with `MgServerAdmin::GetConfigurationProperties` or by restarting and reading
    `serverconfig.ini`. It should be unchanged, because the write is commented out
    ([serverdatafunctions.php:862](../mapguide/MgDev/Web/src/mapadmin/serverdatafunctions.php#L862)).
-   Likewise, confirm no page offers to add a server. This converts drift 4 in §7 from a code reading
+   Likewise, confirm no page offers to add a server. This converts drift 4 in [§7](#7-documented-capability-vs-code-the-five-drifts) from a code reading
    into an observed behaviour, and it is the cheapest of the runtime checks.
 7. **Confirm the repository claim empirically.** With the site server stopped, start a support
    server configured with `ResourceService = 0` and issue a Resource service call; it must fail with
-   a connection error, not serve from a local repository. That is the §6.1 claim, measured.
+   a connection error, not serve from a local repository. That is the [§6.1](#61-the-resource-repository-cannot-be-shared-between-processes-on-different-hosts) claim, measured.
 8. **Confirm session pinning end to end.** `CreateSession`, note the suffix of the session id, and
-   confirm it encodes the server that answered (§4.3); stop that server and confirm the next request
+   confirm it encodes the server that answered ([§4.3](#43-session-affinity-is-encoded-in-the-session-id)); stop that server and confirm the next request
    with that session throws `MgSessionExpiredException` rather than being routed to a survivor
-   (§4.3, §8).
+   ([§4.3](#43-session-affinity-is-encoded-in-the-session-id), [§8](#8-verdict-what-can-and-cannot-be-scaled)).
 
 Any of 5–8 that begins to fail is a finding about MapGuide, not about this document, and belongs in
 a follow-up rather than in an edit to the description above.
 
-Steps 5–8 each need two or more MapGuide servers. **§9.3 is the practical way to build that
+Steps 5–8 each need two or more MapGuide servers. **[§9.3](#93-the-same-topology-in-containers) is the practical way to build that
 environment** — a compose stack with fixed IPs and `extra_hosts` gives you the mutually-reachable
 servers steps 5, 7 and 8 need, and it makes the step-5 service-flag change a `docker compose exec`
 rather than a second host. Step 6 is the only one of these that needs no second server, and steps 2
@@ -2806,15 +2808,15 @@ and 6 need no MapGuide deployment at all beyond the built package.
 | Repository write surface, package publish, and the inert read-only switch | [ResourceService.h](../mapguide/MgDev/Common/PlatformBase/Services/ResourceService.h), [HttpRequestResponseHandler.cpp](../mapguide/MgDev/Web/src/HttpHandler/HttpRequestResponseHandler.cpp) |
 | Users/groups/roles live in the Site repository | [SiteResourceContentManager.cpp](../mapguide/MgDev/Server/src/Services/Resource/SiteResourceContentManager.cpp) |
 | Per-server config writes (no propagation) | [serverproperties.php](../mapguide/MgDev/Web/src/mapadmin/serverproperties.php), [servicesproperties.php](../mapguide/MgDev/Web/src/mapadmin/servicesproperties.php), [logproperties.php](../mapguide/MgDev/Web/src/mapadmin/logproperties.php), [servermanagement.php](../mapguide/MgDev/Web/src/mapadmin/servermanagement.php) |
-| Permission checks that require a local resource service (§9.1.1) | [CacheManager.cpp](../mapguide/MgDev/Server/src/Common/Manager/CacheManager.cpp), [ResourceService.cpp](../mapguide/MgDev/Common/PlatformBase/Services/ResourceService.cpp), [ServerResourceService.cpp](../mapguide/MgDev/Server/src/Services/Resource/ServerResourceService.cpp), [ServerTileService.cpp](../mapguide/MgDev/Server/src/Services/Tile/ServerTileService.cpp) |
-| Process-affine state — transactions, savepoints, long-transaction names, per-instance caches (§6.7) | [ServerFeatureTransactionPool.h](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureTransactionPool.h), [ServerFeatureTransactionPool.cpp](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureTransactionPool.cpp), [LongTransactionManager.h](../mapguide/MgDev/Server/src/Common/Manager/LongTransactionManager.h), [ServerFeatureService.cpp](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureService.cpp) |
-| Session repository writes, per instance (§6.7) | [Map.cpp](../mapguide/MgDev/Common/MapGuideCommon/MapLayer/Map.cpp) |
-| Unmanaged data aliases — the only dedup mechanism for file-based data (§9.4) | [UnmanagedDataManager.cpp](../mapguide/MgDev/Server/src/Common/Manager/UnmanagedDataManager.cpp), [ResourceDefs.h](../mapguide/MgDev/Common/PlatformBase/Services/ResourceDefs.h), [ApplicationRepositoryManager.cpp](../mapguide/MgDev/Server/src/Services/Resource/ApplicationRepositoryManager.cpp), [TagManager.cpp](../mapguide/MgDev/Server/src/Services/Resource/TagManager.cpp), [ResourceDataFileManager.cpp](../mapguide/MgDev/Server/src/Services/Resource/ResourceDataFileManager.cpp) |
+| Permission checks that require a local resource service ([§9.1.1](#911-why-the-split-does-not-work)) | [CacheManager.cpp](../mapguide/MgDev/Server/src/Common/Manager/CacheManager.cpp), [ResourceService.cpp](../mapguide/MgDev/Common/PlatformBase/Services/ResourceService.cpp), [ServerResourceService.cpp](../mapguide/MgDev/Server/src/Services/Resource/ServerResourceService.cpp), [ServerTileService.cpp](../mapguide/MgDev/Server/src/Services/Tile/ServerTileService.cpp) |
+| Process-affine state — transactions, savepoints, long-transaction names, per-instance caches ([§6.7](#67-what-a-single-instance-mental-model-gets-wrong)) | [ServerFeatureTransactionPool.h](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureTransactionPool.h), [ServerFeatureTransactionPool.cpp](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureTransactionPool.cpp), [LongTransactionManager.h](../mapguide/MgDev/Server/src/Common/Manager/LongTransactionManager.h), [ServerFeatureService.cpp](../mapguide/MgDev/Server/src/Services/Feature/ServerFeatureService.cpp) |
+| Session repository writes, per instance ([§6.7](#67-what-a-single-instance-mental-model-gets-wrong)) | [Map.cpp](../mapguide/MgDev/Common/MapGuideCommon/MapLayer/Map.cpp) |
+| Unmanaged data aliases — the only dedup mechanism for file-based data ([§9.4](#94-data-setup-for-a-load-balanced-deployment)) | [UnmanagedDataManager.cpp](../mapguide/MgDev/Server/src/Common/Manager/UnmanagedDataManager.cpp), [ResourceDefs.h](../mapguide/MgDev/Common/PlatformBase/Services/ResourceDefs.h), [ApplicationRepositoryManager.cpp](../mapguide/MgDev/Server/src/Services/Resource/ApplicationRepositoryManager.cpp), [TagManager.cpp](../mapguide/MgDev/Server/src/Services/Resource/TagManager.cpp), [ResourceDataFileManager.cpp](../mapguide/MgDev/Server/src/Services/Resource/ResourceDataFileManager.cpp) |
 | Alias syntax worked example | [Portable/TestData/config.xml](../mapguide/MgDev/Portable/TestData/config.xml) (`%MG_DATA_PATH_ALIAS[MG_TEST]%`), [TestResourceService.cpp:1177](../mapguide/MgDev/Portable/UnitTest/TestResourceService.cpp#L1177) |
-| Tile cache locking — why it does not work across processes (§9.6) | [TileCacheDefault.cpp](../mapguide/MgDev/Server/src/Services/Tile/TileCacheDefault.cpp) (`DetectTileLockFile`, `GetTileForResource`, `Set`), [TileCacheDefaultProvider.cpp](../mapguide/MgDev/Server/src/Services/Tile/TileCacheDefaultProvider.cpp), [MetatileLockUtil.h](../mapguide/MgDev/Server/src/Services/Tile/MetatileLockUtil.h), [ByteSink.cpp](../mapguide/MgDev/Common/Foundation/Data/ByteSink.cpp) |
-| Improvement work tracked elsewhere (§10, E1) | [mapguide-web-tier-dead-guards-handoff.md](./mapguide-web-tier-dead-guards-handoff.md) |
-| Provider multi-user-write and locking capabilities (§9.4.5) | [SdfConnectionCapabilities.cpp](../fdo/Providers/SDF/Src/Provider/SdfConnectionCapabilities.cpp), [SltCapabilities.h](../fdo/Providers/SQLite/Src/Provider/SltCapabilities.h), [ShpConnectionCapabilities.cpp](../fdo/Providers/SHP/Src/Provider/ShpConnectionCapabilities.cpp), [OgrProvider.h](../fdo/Providers/OGR/Src/Provider/OgrProvider.h), [FdoRfpConnectionCapabilities.cpp](../fdo/Providers/GDAL/Src/Provider/FdoRfpConnectionCapabilities.cpp), [FdoRdbmsConnectionCapabilities.cpp](../fdo/Providers/GenericRdbms/Src/Fdo/Capability/FdoRdbmsConnectionCapabilities.cpp) |
-| SDF's SQLite backend — open mode, busy timeout (§9.4.5) | [SQLiteDataBase.cpp](../fdo/Utilities/SQLiteInterface/SQLiteDataBase.cpp), [SdfConnection.cpp](../fdo/Providers/SDF/Src/Provider/SdfConnection.cpp) |
+| Tile cache locking — why it does not work across processes ([§9.6](#96-tile-generation-across-n-instances)) | [TileCacheDefault.cpp](../mapguide/MgDev/Server/src/Services/Tile/TileCacheDefault.cpp) (`DetectTileLockFile`, `GetTileForResource`, `Set`), [TileCacheDefaultProvider.cpp](../mapguide/MgDev/Server/src/Services/Tile/TileCacheDefaultProvider.cpp), [MetatileLockUtil.h](../mapguide/MgDev/Server/src/Services/Tile/MetatileLockUtil.h), [ByteSink.cpp](../mapguide/MgDev/Common/Foundation/Data/ByteSink.cpp) |
+| Improvement work tracked elsewhere ([§10](#10-improvements-to-better-support-load-balanced-deployments), E1) | [mapguide-web-tier-dead-guards-handoff.md](./mapguide-web-tier-dead-guards-handoff.md) |
+| Provider multi-user-write and locking capabilities ([§9.4.5](#945-provider-concurrency-the-providers-answer-this-themselves)) | [SdfConnectionCapabilities.cpp](../fdo/Providers/SDF/Src/Provider/SdfConnectionCapabilities.cpp), [SltCapabilities.h](../fdo/Providers/SQLite/Src/Provider/SltCapabilities.h), [ShpConnectionCapabilities.cpp](../fdo/Providers/SHP/Src/Provider/ShpConnectionCapabilities.cpp), [OgrProvider.h](../fdo/Providers/OGR/Src/Provider/OgrProvider.h), [FdoRfpConnectionCapabilities.cpp](../fdo/Providers/GDAL/Src/Provider/FdoRfpConnectionCapabilities.cpp), [FdoRdbmsConnectionCapabilities.cpp](../fdo/Providers/GenericRdbms/Src/Fdo/Capability/FdoRdbmsConnectionCapabilities.cpp) |
+| SDF's SQLite backend — open mode, busy timeout ([§9.4.5](#945-provider-concurrency-the-providers-answer-this-themselves)) | [SQLiteDataBase.cpp](../fdo/Utilities/SQLiteInterface/SQLiteDataBase.cpp), [SdfConnection.cpp](../fdo/Providers/SDF/Src/Provider/SdfConnection.cpp) |
 | Server listen address, and the installer's `--server-ip` behaviour | [Server.cpp](../mapguide/MgDev/Server/src/Core/Server.cpp), [install.sh](../templates/distros/ubuntu/install.sh) |
 | Address resolution / validation rules the container recipes depend on | [IpUtil.cpp](../mapguide/MgDev/Common/MapGuideCommon/Util/IpUtil.cpp) |
 | The server's generated launcher (env, `/var/lock`, working directory) | [mgserver.sh.in](../mapguide/MgDev/cmake/configs/mgserver.sh.in) |

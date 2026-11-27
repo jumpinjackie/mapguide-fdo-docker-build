@@ -29,7 +29,7 @@ response body — WFS GetFeature and WMS GetMap — and neither is template-driv
 | Code analysed | `Web/src/HttpHandler/{Ogc*,Xml*,ResponseStream,HttpReaderStreamer}`, `Web/src/{CgiAgent,IsapiAgent,ApacheAgent}`, `Server/src/{Wms,Wfs}`, `Server/src/Services/Feature/ServerFeatureService.cpp` |
 | Templates analysed | `Server/src/Wms/{OgcWmsService.config,1.0.0,1.1.0,1.1.1,1.3.0,REGRESS}.xml.awd`, `Server/src/Wfs/{OgcWfsService.config,1.0.0,1.1.0}.xml.awd` |
 | API/ABI mode at time of writing | `freeze` — this is a read-only analysis; nothing here changes a shipped header |
-| Runtime check | none performed: no MapGuide build container was running, so all findings are static. The verification plan is in §11. |
+| Runtime check | none performed: no MapGuide build container was running, so all findings are static. The verification plan is in [§11](#11-verification-plan). |
 
 ---
 
@@ -84,7 +84,7 @@ Three observations that explain almost everything else:
    document is loaded whole, tokenized in place, and never materialized as a DOM.
 3. **Output is push-only.** `ProcessXmlStream()` walks tokens and calls `Write()` immediately, but the
    only production `CStream` used by these handlers (`MgHttpResponseStream`) appends to an in-memory
-   `MgByte`. "Streaming" therefore ends at the `CStream`, not at the socket. See §8.
+   `MgByte`. "Streaming" therefore ends at the `CStream`, not at the socket. See [§8](#8-streaming-and-buffering-the-answer).
 
 ---
 
@@ -254,7 +254,7 @@ The WMS GetFeatureInfo response is template-driven, but its content comes from
 `MgWmsFeatureProperties` / `MgWmsFeatureGeometry`
 ([HttpWmsGetFeatureInfo.cpp:202](../mapguide/MgDev/Web/src/HttpHandler/HttpWmsGetFeatureInfo.cpp#L202)).
 Those objects are `IOgcResourceEnumerator`s and expose `FeatureInfo.*`, `FeatureProperty.*`,
-`FeatureGeometry.*` definitions to the `<?EnumFeatureInfo?>` family (§6).
+`FeatureGeometry.*` definitions to the `<?EnumFeatureInfo?>` family ([§6](#6-derived-wmswfs-specific-processing-instructions)).
 
 ### 2.6 Exceptions
 
@@ -375,7 +375,7 @@ Consequences:
   ([OgcServer.cpp:1665](../mapguide/MgDev/Web/src/HttpHandler/OgcServer.cpp#L1665)). The
   `webtestrunner` suite owns that exercise: `Wms_GetCapabilities_OgcServerSelfTest` in
   `Web/src/WebTestRunner/OgcTest.cpp` sends the `VERSION=REGRESS` request and passes only when the
-  template reports every one of its `<Test>` elements as `<Success/>` (see § 11 item 4).
+  template reports every one of its `<Test>` elements as `<Success/>` (see [§ 11](#11-verification-plan) item 4).
 
 ### 3.4 Template document shape and response selection
 
@@ -489,9 +489,9 @@ Important consequences:
 
 - **Traversal order is document order**, and every token is emitted as soon as it is visited. In
   principle this is exactly the shape a streaming writer wants; the buffering is below this function,
-  not in it (§8).
+  not in it ([§8](#8-streaming-and-buffering-the-answer)).
 - Element depth uses **C++ recursion** with no depth limit. Only *expansion* recursion is bounded
-  (32 levels, §4.3).
+  (32 levels, [§4.3](#43-expansions-name-and-the-apostrophe-escape)).
 - Comments are rendered, with expansions executed, because comments are only skipped while searching
   the envelope; inside `<Response>` the parser runs with `keNone`. This is useful for template
   debugging comments but also means a `&...;` in a comment can emit content or fail an expansion.
@@ -544,7 +544,7 @@ The rules that follow are the ones an author must internalize:
    becomes `?a=1&b=2;` unless it is written `&amp;`.
 7. **Expansion recursion is capped at 32** by the shared `m_iExpansionRecursionDepth` (initialised to
    32 in the constructor). At exhaustion the literal `&Name;` is emitted. This is what defuses the
-   self-referential `Layer.Title` definition in the WMS config (§10).
+   self-referential `Layer.Title` definition in the WMS config ([§10](#10-quirks-latent-defects-and-sharp-edges)).
 8. **`&'...;` only skips parsing of the *value*.** The outer string is still scanned for further
    expansions.
 
@@ -563,7 +563,7 @@ inside a false branch can set `m_bWriteEnabled = true` and "resurrect" the remai
 branch; a stray `<?Else?>` toggles it. That is exactly why the templates contain comments such as
 *"<?If...?><?Endif?> cannot be nested"* ([1.3.0.xml.awd:59](../mapguide/MgDev/Server/src/Wms/1.3.0.xml.awd#L59)),
 and why the WMS template works around a nested condition by moving the inner decision into a
-`<?Translate?>` table (`EX_GeographicBoundingBox.xml`, §4.7).
+`<?Translate?>` table (`EX_GeographicBoundingBox.xml`, [§4.7](#47-worked-examples-from-the-shipped-templates)).
 
 `<?Endif?>` unconditionally restores `true`; there is no condition-depth stack to restore to. So an
 unbalanced or nested conditional leaves the rest of the response either suppressed or emitted with no
@@ -667,7 +667,7 @@ map lookup *inside* an `Enum` argument, which cannot be written inline
 
 This is the part that is easy to over-estimate, because the templates look like a general-purpose
 templating language. They are not. The complete capability set is: definitions, expansions, the PIs in
-§5 and §6, and string equality/ordering. There is no:
+[§5](#5-processing-instruction-reference) and [§6](#6-derived-wmswfs-specific-processing-instructions), and string equality/ordering. There is no:
 
 - **arithmetic or numeric comparison** (`10 < 9` lexically);
 - **assignment or mutable variables** other than dictionary definitions (created by `<Define>`, by a
@@ -677,7 +677,7 @@ templating language. They are not. The complete capability set is: definitions, 
   string-processing repertoire;
 - **user-defined functions or macros** — a `<Define>` is a value, not a callable, and there are no
   parameters (the "arguments" are whatever definitions happen to be in scope when it expands);
-- **conditional nesting** (§4.4), **loops other than enumeration**, or **recursion control** beyond
+- **conditional nesting** ([§4.4](#44-conditional-output-is-a-single-global-flag)), **loops other than enumeration**, or **recursion control** beyond
   the 32-level expansion budget;
 - **includes** — a template cannot pull in another document; everything it can reference must already
   be in the global config, the version template, or a definition generated by the host;
@@ -777,11 +777,11 @@ Attribute names are looked up case-insensitively by `MgXmlAttributedNode::GetAtt
   also leaves it unchanged.
 - `<?Ifdef?>` is true iff the definition exists and is non-empty.
 - `<?Else?>` toggles; `<?Endif?>` sets `true`.
-- **Not nestable** (single boolean). See §4.4 and §10.
+- **Not nestable** (single boolean). See [§4.4](#44-conditional-output-is-a-single-global-flag) and [§10](#10-quirks-latent-defects-and-sharp-edges).
 
 ### 5.5 `<?Escape?>` / `<?Unescape?>`
 
-Covered in §4.5. Both take `text=`; the attribute is expanded first, then rendered with the escape
+Covered in [§4.5](#45-escaping). Both take `text=`; the attribute is expanded first, then rendered with the escape
 state applied.
 
 ### 5.6 `<?Translate?>`
@@ -1178,7 +1178,7 @@ behaviour, and eliminates the unbounded memory spike that is the actual operatio
 
 ## 9. Performance and memory characteristics
 
-All figures are derived from the code, not measured; §11 gives the experiment.
+All figures are derived from the code, not measured; [§11](#11-verification-plan) gives the experiment.
 
 ### 9.1 Per-request template cost
 

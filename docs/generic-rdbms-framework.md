@@ -63,7 +63,7 @@ The framework gives you, out of the box:
 What it costs you:
 
 - you must implement the **RDBI driver** — the C function table that actually talks to the vendor
-  client library (Section 8);
+  client library ([Section 8](#8-driver-surface-reference));
 - you should adopt the framework's conventions: the optional `f_*` metadata tables that make a
   datastore *FDO-enabled*, a physical schema override vocabulary (`RdbmsOv*`), and the "Grd" base
   classes of the Schema Manager;
@@ -860,7 +860,7 @@ All paths are relative to the root of the FDO working copy (the directory contai
 
 ### Suggested reading order
 
-1. `Inc/Rdbi/methods.h` — the contract (Section 8).
+1. `Inc/Rdbi/methods.h` — the contract ([Section 8](#8-driver-surface-reference)).
 2. `Src/MySQL/Driver/rdbi_init.cpp` + `Src/MySQL/Driver/local.h` — how a driver binds in.
 3. `Src/Gdbi/GdbiCommands.cpp` (`sql`, `execute`, `bind`, `define`, `fetch`) — the C++ wrapper.
 4. `Src/Fdo/FeatureCommands/FdoRdbmsSimpleSelectCommand.cpp` — the command that carries SQL down.

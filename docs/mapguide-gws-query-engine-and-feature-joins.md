@@ -29,7 +29,7 @@ feature-cache and editing product** that has no caller in this tree.
 | `mapguide/MgDev` working copy | `branches/4.0/MgDev` r10218 |
 | Code analysed | `Server/src/Gws/{GwsQueryEngine,GwsCommon,GwsResource,Include}/**`, `Server/src/Services/Feature/{ServerSelectFeatures.cpp,ServerGwsFeatureReader.*,JoinFeatureReader.*,GwsConnectionPool.cpp}`, `Portable/MgPortable/Services/Feature/**`, `Common/MdfModel/AttributeRelate.h`, `Common/Schema/FeatureSource-1.0.0.xsd` |
 | API/ABI mode at time of writing | `freeze` — this is a read-only analysis; nothing here changes a shipped header |
-| Runtime check | none performed: no MapGuide build container was running (only the `dbs/*` fixtures), so all findings are static. §11 says how to confirm them. |
+| Runtime check | none performed: no MapGuide build container was running (only the `dbs/*` fixtures), so all findings are static. [§11](#11-how-to-observe-what-the-engine-chose) says how to confirm them. |
 
 ---
 
@@ -87,7 +87,7 @@ server-side implementation detail, not part of any binding API surface.
   "query language" is the `IGWSQueryDefinition` object tree the caller builds (or reads from XML).
 - It does not push a join down to a provider. Each side is executed as its own `FdoISelect` on its
   own connection. (MapGuide has a *separate*, unrelated optimisation that pushes a join down through
-  the FDO join API when the provider supports it — see §5.1.)
+  the FDO join API when the provider supports it — see [§5.1](#51-step-0--is-the-gws-engine-even-used).)
 - It does not buffer whole result sets in the general case: the nested-loop and sort-merge iterators
   are streaming. Only the batch iterator keeps a bounded window (default 100 rows) in memory.
 - It is single-threaded per query object and has no interlocked refcounting (`GWS_MULTHREADED_CLIENT`
@@ -159,7 +159,7 @@ are `Common/MdfModel/{Extension,AttributeRelate,RelateProperty}.*`.
 | `AttributeRelate/ResourceId` | "the resource id of the attribute class" | which feature source the secondary connection is opened against |
 | `AttributeRelate/AttributeClass` | "Name of class the feature class is joined to" | becomes the **right** `IGWSFeatureQueryDefinition` |
 | `AttributeRelate/RelateProperty` pairs | "pairs of feature class properties (fields) and attribute class properties (fields) that define a join" | the two join-attribute lists |
-| `AttributeRelate/RelateType` | "Type of the join" | `Inner` → equal join, everything else → left outer (see §9) |
+| `AttributeRelate/RelateType` | "Type of the join" | `Inner` → equal join, everything else → left outer (see [§9](#9-sharp-edges-and-limitations)) |
 | `AttributeRelate/ForceOneToOne` | "Force 1 : 1 in the case of 1 : many" | `IGWSJoinQueryDefinition::ForceOneToOne()`. `JoinFeatures()` keeps a running AND down the relate chain, so once one relate is one-to-many, that join node and every later one is one-to-many |
 | `AttributeRelate/AttributeNameDelimiter` | "Delimiter symbol to be used by the UI to present an extended attribute" | used **only** by MapGuide's flat projection. The engine is always handed `"."` as its own `JoinDelimiter` (`JoinFeatures()`), and that value only reaches descriptor metadata |
 
@@ -226,7 +226,7 @@ Two properties of the tree matter downstream:
 The definitions also know how to serialise themselves to XML
 (`GwsQueryDefinition::ToXmlWriter` / `IGWSQueryDefinition::FromXmlReader`, schema strings in
 `GwsQueryXml.cpp`). **Nothing in the tree calls either.** It is a persistence facility left from the
-feature-cache era (§8).
+feature-cache era ([§8](#8-the-rest-of-the-library)).
 
 ### 4.2 The query object — the *how*
 
@@ -269,7 +269,7 @@ because adding a join-on-a-join copies the left descriptor **including its own j
 the top-level object ends up with **one child per joined class in the whole tree**, in left-deep
 order — `A ⋈ B ⋈ C` yields a descriptor whose `GetCount()` is 2 and whose children are `B` then `C`,
 not a two-level tree. That flat order is exactly the index order `GetJoinedFeatures(i)` expects
-(§5.6).
+([§5.6](#56-step-5--the-per-row-protocol)).
 
 ---
 
@@ -322,7 +322,7 @@ paths are intended to produce the same visible result; they differ in where the 
    `CGwsBatchSortedBlockJoinQueryResults::sm_nBatchSize` from
    `FeatureServiceProperties/JoinQueryBatchSize` (default 100, clamped 1..10000), then `Prepare()`.
 6. Applies the query filter **only if** the filter text does not mention any relation name — a
-   filter over secondary properties is left for MapGuide to evaluate client-side (§5.7).
+   filter over secondary properties is left for MapGuide to evaluate client-side ([§5.7](#57-step-6--mapguide-flattens-the-result)).
 7. `Execute(&iter, true)` **twice**: one iterator is returned, the other is a throw-away used to
    discover the secondary class definitions for the flattened `MgClassDefinition`.
 
@@ -363,8 +363,8 @@ paths are intended to produce the same visible result; they differ in where the 
      must not be BLOB/CLOB, and the two types must be comparable
      (`GWSFdoUtilities::IsComparableDataTypes`, else `eGwsJoinAttributesAreNotComparable`). Numeric
      types and string↔numeric are allowed; boolean is only comparable to boolean;
-  5. the join method is chosen (§5.4) and `CreatePreparedJoinQuery()` builds the prepared join, whose
-     `Init()` composes the descriptor (§4.4) and sets `m_pathlength = left.pathLength + 1`.
+  5. the join method is chosen ([§5.4](#54-step-3--choose-the-algorithm)) and `CreatePreparedJoinQuery()` builds the prepared join, whose
+     `Init()` composes the descriptor ([§4.4](#44-igwsextendedfeaturedescription--the-composite-metadata)) and sets `m_pathlength = left.pathLength + 1`.
 
 ### 5.4 Step 3 — choose the algorithm
 
@@ -523,7 +523,7 @@ data as all-null (`GwsRightSideIterator::HasData`, ticket #1162).
    `m_primaryExtendedFeatureDescription->GetCount()` descriptors, obtain each secondary class
    definition via `GetJoinedFeatures(i)` on the copy iterator, and append its properties renamed to
    `relationName + attributeNameDelimiter + propertyName`. The result class is renamed to the
-   extension name and serialised to XML. (This is why the query is executed twice in §5.2 — the class
+   extension name and serialised to XML. (This is why the query is executed twice in [§5.2](#52-step-1--attributerelate--igwsquerydefinition-tree) — the class
    definition needs a live iterator.)
 2. **Per row** (`ReadNext`): for each secondary descriptor, call `GetJoinedFeatures(i)`, `ReadNext()`
    on it, and stash the iterator in a `multimap` keyed by the delimiter, with a `HasData` flag.
@@ -585,7 +585,7 @@ path does), close it explicitly or you leak the connection.
 ## 6. The four join algorithms
 
 The left side is streamed in every case; **everything that distinguishes the four methods happens on
-the right side**. The method is chosen per join level by the probes in §5.4 and stored in
+the right side**. The method is chosen per join level by the probes in [§5.4](#54-step-3--choose-the-algorithm) and stored in
 `CGwsPreparedJoinQuery::m_joinmethod`.
 
 | Method | Left ordering | Right ordering | Memory | Right-side cost | Iterator pair |
@@ -595,7 +595,7 @@ the right side**. The method is chosen per join level by the probes in §5.4 and
 | `eGwsBatchSortedBlock` | not required | required | `sm_nBatchSize` (default 100) left rows, sorted in memory | one `IN (...)` query per batch | `CGwsBatchSortedBlockJoinQueryResults` + `CGwsRightBatchSortedBlockJoinQueryResults` |
 | `eGwsNestedLoops` | not required | not required | none | one query **per left row** | `CGwsNestedLoopsJoinQueryResults` + `CGwsRightNestedLoopJoinQueryResults` |
 
-All four share the per-row protocol of §5.6: the left iterator advances the left reader and computes
+All four share the per-row protocol of [§5.6](#56-step-5--the-per-row-protocol): the left iterator advances the left reader and computes
 the key, `GetJoinedFeatures()` hands that key to the right iterator's `SetRelatedValues()`, and the
 consumer then reads the right rows. The subsections below are what each one does with that key.
 
@@ -711,12 +711,12 @@ flowchart TD
 ```
 
 Nothing can be remembered between left rows because neither side guarantees key order, so the cost is
-one right-hand `Execute` per primary row — which is why §5.4 treats any ordering capability as worth
+one right-hand `Execute` per primary row — which is why [§5.4](#54-step-3--choose-the-algorithm) treats any ordering capability as worth
 having.
 
 ### 6.5 One method per join level
 
-The choice is per level of the left-deep tree of §4.1, so a two-relate join can be sort-merge at one
+The choice is per level of the left-deep tree of [§4.1](#41-query-definitions--the-what), so a two-relate join can be sort-merge at one
 level and nested loops at the other.
 
 ```mermaid
@@ -738,7 +738,7 @@ flowchart TB
 
 - The right side's key comparison uses `GWSFeatureId::Compare` →
   `GWSFdoUtilities::CompareDataValues`, which handles mixed numeric types and mixed numeric/string
-  keys; see §9 for NULL handling.
+  keys; see [§9](#9-sharp-edges-and-limitations) for NULL handling.
 - Both sorted readers read the comparison result explicitly, because `CompareDataValues` reports NULL
   rather than ordering: `1` (left key greater) skips the right row, `-1` (left key less) means this
   left key has no more matches, and `2` / `-2` mean the right / left key is NULL, which is turned into
@@ -902,7 +902,7 @@ join read as `NAME` + `Join1NAME`), `JoinFeaturesChainedInner1ToMany` (a chained
 `NAME`, `Join1NAME`, `Join2|NAME` — note the empty delimiter for one relation and `|` for the other)
 and `JoinFdoFeatures` (the provider push-down path). The `httpyac` suite
 `test/feature_service_api.http` also exercises `SELECTFEATURES` against a live server. These are the
-tests to run after touching any of the files in §10.
+tests to run after touching any of the files in [§10](#10-where-to-change-what).
 
 To verify a claim in this document at runtime, the cheapest experiment is a feature source with one
 `LeftOuter` relate to a second feature source, then:
@@ -927,7 +927,7 @@ To verify a claim in this document at runtime, the cheapest experiment is a feat
 | `IGWSFeatureQueryDefinition` | `Create(selList, GWSQualifiedName, filter)`, `ClassName` |
 | `IGWSJoinQueryDefinition` | `LeftQueryDefinition`, `RightQueryDefinition`, `LeftJoinAttributes`, `RightJoinAttributes`, `JoinName`, `JoinDelimiter`, `ForceOneToOne` |
 | `IGWSLeftJoinQueryDefinition` / `IGWSEqualJoinQueryDefinition` | `Create(joinName, delimiter, forceOneToOne, left, right, leftAttrs, rightAttrs)` |
-| `IGWSExtendedFeatureDescription` | composite metadata (§4.4) |
+| `IGWSExtendedFeatureDescription` | composite metadata ([§4.4](#44-igwsextendedfeaturedescription--the-composite-metadata)) |
 | `IGWSQuery` | `Create(pool, qdef, owner)`, `Prepare`, `DescribeResults`, `SetFilter`, `SetDestinationCS`/`SetSourceCS`/`SetCSFactory`, `Execute(&iterator, scrollable)` |
 | `IGWSFeature` | per-row accessor contract; explicitly documented as valid only until the next `NextFeature()` |
 | `IGWSFeatureIterator` | `IGWSFeature` + `NextFeature`, `ReadNext`, `Close`, `GetJoinedFeatures(i)`, scrollable `Count/ReadFirst/ReadLast/ReadPrevious/ReadAt/ReadAtIndex/IndexOf` |

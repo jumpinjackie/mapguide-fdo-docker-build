@@ -74,7 +74,7 @@ statelessly today.
 | `MgSelection::SetMap` (`EXTERNAL_API`, in the bindings) | [`SelectionBase.h:547`](../mapguide/MgDev/Common/PlatformBase/MapLayer/SelectionBase.h#L547), [`SelectionBase.cpp:955`](../mapguide/MgDev/Common/PlatformBase/MapLayer/SelectionBase.cpp#L955) | Reattach a detached selection (the RFC 157 addendum's fix) | nothing — it resolves nothing today, it only stores the pointer |
 | `RenderMap(map, selection, …)` / `RenderDynamicOverlay(map, selection, …)` | [`RenderingService.h:433`](../mapguide/MgDev/Common/MapGuideCommon/Services/RenderingService.h#L433), [`RenderingService.h:356`](../mapguide/MgDev/Common/MapGuideCommon/Services/RenderingService.h#L356) | Rendering with an explicit selection, no session lookup | the selection must already be keyed to *that* map instance |
 | map + selection over the wire | [`OpRenderMap.cpp:65-71`](../mapguide/MgDev/Server/src/Services/Rendering/OpRenderMap.cpp#L65) | The server receives both and calls `selection->SetMap(map)` itself | nothing |
-| `QueryFeatures(…, featureFilter, …)` | [`ServerRenderingService.cpp:1489-1492`](../mapguide/MgDev/Server/src/Services/Rendering/ServerRenderingService.cpp#L1489) | A query can be **restricted by an existing selection document** | the `FEATUREFILTER` name says the opposite (see §4.3) |
+| `QueryFeatures(…, featureFilter, …)` | [`ServerRenderingService.cpp:1489-1492`](../mapguide/MgDev/Server/src/Services/Rendering/ServerRenderingService.cpp#L1489) | A query can be **restricted by an existing selection document** | the `FEATUREFILTER` name says the opposite (see [§4.3](#43-semantics-restriction-not-union)) |
 | `SelectionKey` = the `<ID>` encoding | [`HtmlController.cpp:760`](../mapguide/MgDev/Common/MapGuideCommon/Controller/HtmlController.cpp#L760) (`EncodeKey`, a "carbon-copy impl of `MgSelectionBase::AddFeatureIds()`"), emitted at [`HtmlController.cpp:543`](../mapguide/MgDev/Common/MapGuideCommon/Controller/HtmlController.cpp#L543) | The v4 API already hands the client a per-feature token in the same encoding the document uses | nothing |
 | `GETFEATURESETENVELOPE` (`FEATURESET`) | [`HttpGetFeatureSetEnvelope.cpp:38`](../mapguide/MgDev/Web/src/HttpHandler/HttpGetFeatureSetEnvelope.cpp#L38), [`HttpGetFeatureSetEnvelope.cpp:65`](../mapguide/MgDev/Web/src/HttpHandler/HttpGetFeatureSetEnvelope.cpp#L65) | An HTTP operation that accepts a selection document and computes its envelope | it opens the map by `MAPNAME` from the session |
 | `GETMAPIMAGE` with `MAPDEFINITION` | [`HttpGetMapImage.cpp:43`](../mapguide/MgDev/Web/src/HttpHandler/HttpGetMapImage.cpp#L43), [`HttpGetMapImage.cpp:101`](../mapguide/MgDev/Web/src/HttpHandler/HttpGetMapImage.cpp#L101) | An HTTP render path that already creates the map statelessly when no map name/session is given | no selection parameter; it renders "no selection" today |
@@ -265,7 +265,7 @@ Rules:
    up from the attached map. A selection with neither emits `id` only, which is today's behaviour.
 3. On **input**, a `<Layer>` may carry `id`, `name`, or both. Resolution is: exact object id match
    → use it; otherwise unique name match → rewrite the key to that layer's object id; otherwise the
-   layer is unresolved (see §4.5).
+   layer is unresolved (see [§4.5](#45-errors-and-limits)).
 4. `Class@id` is the feature class name and is unchanged. The schema calls it *"a string identifying
    the feature class"*
    ([`FeatureSet-1.0.0.xsd`](../mapguide/MgDev/Common/Schema/FeatureSet-1.0.0.xsd)), so no schema
@@ -418,7 +418,8 @@ request size. None of them is hypothetical for this design.
    blob per the layer's `IdPropertyList`
    ([`Layer.cpp:438`](../mapguide/MgDev/Common/MapGuideCommon/MapLayer/Layer.cpp#L438)) and rejects
    anything with trailing or missing bytes.
-3. **The base selection replaces the layer's own filter.** §4.3's `SetFilter` call discards
+3. **The base selection replaces the layer's own filter.** [§4.3](#43-semantics-restriction-not-union)'s
+   `SetFilter` call discards
    `LayerDefinition/Filter` for any layer the document names, so an id that exists in the feature
    source but is excluded by the layer definition would be selected and highlighted. Combine the two
    filters (`(layer) AND (selection)`) instead of replacing one with the other. This changes
@@ -547,7 +548,8 @@ still pass, and the new case proves the document survives a map re-creation.
 | [`openapi.yaml`](./openapi.yaml) | document `SELECTION` on all four; fix `FEATUREFILTER`'s description (it is selection XML); add the missing `MAPNAME` to `GETFEATURESETENVELOPE`; note POST for large documents |
 | [`map_interaction_api.http`](../test/map_interaction_api.http#L96) | stateless variants of the pick/overlay/attributes flows, and one request with a document produced by a *previous* response |
 
-Acceptance: a client can run §5.1–§5.3 with no `SESSION` parameter and no repository write
+Acceptance: a client can run [§5.1–§5.3](#51-create-once-render-anywhere) with no `SESSION` parameter
+and no repository write
 (verify by checking the session repository directory before/after).
 
 ### Phase 3 — hardening (precondition for exposing Phase 2 publicly)
@@ -578,7 +580,7 @@ rather than adding exception codes.
 | **A new `SelectionSet` schema/class** | Duplicates semantics the `FeatureSet` XML already has, and every existing consumer (`GETFEATURESETENVELOPE`, `FEATUREFILTER`, `MgFeatureInformation`) would need a second parser |
 | **Raw FDO filter text from the client** | Useful (Phase 4, and via the existing `SelectFeatures` API anyway) but it is a different, larger trust boundary; ids-only keeps v1 narrow |
 | **Make `MgMap` hold its own selection** | Pushes the client's state into the server object and rebuilds the coupling we are removing; it also does nothing for a client that holds map state itself |
-| **Deterministic ids now** | Correct direction, but it changes every object id in the system for a benefit names already deliver for selections; see §3.4 |
+| **Deterministic ids now** | Correct direction, but it changes every object id in the system for a benefit names already deliver for selections; see [§3.4](#34-the-options) |
 
 ---
 
@@ -662,4 +664,4 @@ rather than adding exception codes.
   `test/*.http` changes are git and belong in a separate commit. Do not describe both in one message
   ([AGENTS.md § Commit messages](../AGENTS.md#commit-messages-one-scope-per-repository)).
 - The API/ABI gate was read as `freeze`; the design needs no binding-visible change, so the gate is
-  satisfied by the ApiDump check in §8 rather than by a revision-range audit.
+  satisfied by the ApiDump check in [§8](#8-verification-plan) rather than by a revision-range audit.
