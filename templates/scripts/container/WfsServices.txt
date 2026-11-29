@@ -34,3 +34,6 @@
 # service1_name=MapServer demo WFS
 # service1_url=https://demo.mapserver.org/cgi-bin/wfs?service=WFS&version=1.1.0
 # service1_classes=1
+
+service1_name=GA Homesteads
+service1_url=https://services.ga.gov.au/gis/services/Homesteads/MapServer/WFSServer

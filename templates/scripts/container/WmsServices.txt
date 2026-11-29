@@ -41,3 +41,6 @@
 # service1_classes=1
 # service1_imagexsize=200
 # service1_imageysize=200
+
+service1_name=Example WMS server with https issue
+service1_url=https://ows.mundialis.de/osm/service
