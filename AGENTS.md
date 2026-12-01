@@ -781,6 +781,21 @@ being *reachable* rather than destroyed at teardown was not good enough.
   Linux, now proceeds; the lock-hold windows themselves are unchanged, because the
   `ForceLeaveCriticalSection()` calls still release the lock at depth 1. Do not "restore" the plain
   mutex without a concrete failure that requires it.
+- The same mismatch bit the DWF Toolkit that `libMgRenderers` links. `DWFThreadMutex`
+  (`Oem/DWFTK/develop/global/src/dwfcore/ansi/Mutex.cpp`) used a default (non-recursive) POSIX mutex
+  while its Win32 counterpart wraps a `CRITICAL_SECTION`: `DWFMemoryManager::acquire()` holds the lock
+  while the NRU paging strategy's `onAcquire()` calls `pageOut()`, which re-enters `release()` on the
+  same thread. That only trips once enough DWF properties are tracked to reach `kDefaultBlockSize`
+  (4094), which is why a small q-plot passes and an 8.5x11 layout plot at scale <= 10000 (Parcels
+  layer visible), or any plot with a layout legend, deadlocks the server and leaves every plot thread
+  in `futex_do_wait` (the devguide ePlot/Multi-plot samples hung until PHP's `max_execution_time`
+  fired). Making the mutex recursive is necessary but not sufficient: the paging strategy is also not
+  thread-safe, and MapGuide renders plots on several server threads at once, so two concurrent plots
+  then fault in `DWFNruStrategy::onAcquire` on a proxy another thread owns. The fix is therefore both
+  a `PTHREAD_MUTEX_RECURSIVE` mutex and no NRU strategy on POSIX (`MemoryManager.cpp` guards the
+  `DWFSqliteAdapter`/`DWFNruStrategy`/`cacheStrategy` block with `#ifndef _DWFCORE_FOR_ANSI_SYSTEM_ONLY`,
+  which `dwfcore/Core.h` defines on Linux and `#undef`s for MSVC), so a plot's transient property set
+  is simply not paged out. Do not reintroduce paging on POSIX without a thread-safe strategy.
 - A hung suite reports itself: the process is single-threaded, stops consuming CPU and its only task
   waits in `futex_do_wait`. Sample it from inside the same container (`pgrep -x UnitTest`, then
   `/proc/<pid>/status` and `/proc/<pid>/task/*/wchan`) — `$!` after a backgrounded `cmd1 && cmd2` is
