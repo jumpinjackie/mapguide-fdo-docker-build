@@ -463,12 +463,18 @@ dialog_webtier()
 dialog_extras()
 {
     tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/form.$$
+    # The tomcat auto-start opt-out is only offered when Tomcat was enabled; there is nothing to
+    # start otherwise.
+    set -- noserviceinstall "do not install services" OFF \
+           nomgserverstart "do not start mgserver" OFF \
+           nohttpdstart "do not start httpd" OFF
+    if [ "$HAVE_TOMCAT" = "1" ]; then
+        set -- "$@" notomcatstart "do not start tomcat" OFF
+    fi
     $DIALOG --backtitle "$INSTALLER_TITLE" \
             --title "Extra Features" --clear \
             --checklist "Check the extra features you want to enable/install" 20 61 5 \
-            noserviceinstall "do not install services" OFF \
-            nomgserverstart "do not start mgserver" OFF \
-            nohttpdstart "do not start httpd" OFF 2> $tempfile
+            "$@" 2> $tempfile
     case $? in
       1)
         echo "Cancelled"
@@ -490,10 +496,13 @@ dialog_extras()
             nohttpdstart)
                 NO_HTTPD_START=1
                 ;;
+            notomcatstart)
+                NO_TOMCAT_START=1
+                ;;
         esac
     done
     # re-read to trim these extraneous options
-    extras_choice=$(cat $tempfile | sed s/noserviceinstall//g | sed s/nomgserverstart//g | sed s/nohttpdstart//g | sed s/\"//g)
+    extras_choice=$(cat $tempfile | sed s/noserviceinstall//g | sed s/nomgserverstart//g | sed s/nohttpdstart//g | sed s/notomcatstart//g | sed s/\"//g)
     rm $tempfile
 }
 
