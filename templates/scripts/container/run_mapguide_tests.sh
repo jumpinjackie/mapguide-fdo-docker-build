@@ -17,6 +17,8 @@
 # SIGTERM and requires a clean, prompt exit. `mgserver test` executes an MgTestCommand and never
 # enters MgServer::svc()'s reactor branch (acceptors, the client/admin/site operation-thread pools,
 # ACE_Reactor), so this is the only automated coverage that branch and its shutdown ordering get.
+# start_server also asserts that the listener followed MachineIp: a loopback MachineIp must bind
+# loopback and any other address keeps the all-interfaces behaviour.
 #
 # The web tier suites (--tier web) are the ones that need a *running* server, so this script owns
 # their whole lifecycle: it installs the build tree into its install prefix when the web tier is
@@ -499,12 +501,92 @@ server_port()
         | head -1
 }
 
+# Reads the MachineIp value out of serverconfig.ini. The server resolves this (including
+# "localhost") to the address it advertises and now also uses to decide its listen address, so
+# the bind check below keys off the same value.
+server_machine_ip()
+{
+    sed -n "/^\\[GeneralProperties\\]/,/^\\[/p" "$CORE_DIR/serverconfig.ini" \
+        | sed -n 's/^MachineIp[[:space:]]*=[[:space:]]*\(.*\)/\1/p' \
+        | head -1 | tr -d '\r' | sed 's/[[:space:]]*$//'
+}
+
 # True when something already accepts connections on the port. The probe connects, so it is only
 # used to fail fast with a clear message - a stray listener means this run would test the wrong
 # process (or fail to bind) rather than the build we just made.
 port_in_use()
 {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+# Stops a server that failed to become usable; no shutdown verdict is applied.
+stop_server_force()
+{
+    kill -TERM "$SERVER_PID" 2>/dev/null
+    sleep 1
+    kill -KILL -"$SERVER_PID" 2>/dev/null
+    kill -KILL "$SERVER_PID" 2>/dev/null
+    wait "$SERVER_PID" 2>/dev/null
+    SERVER_PID=
+}
+
+# Verifies that the listener followed MachineIp: a loopback MachineIp must bind loopback, any
+# other address keeps the all-interfaces behaviour. The server logs the address it bound, and ss
+# is used as a second check when it is available. $1 is the log start_server wrote.
+check_server_bind_address()
+{
+    local bind_log="$1"
+    local machine_ip expected log_match ss_match attempts p
+    machine_ip=$(server_machine_ip)
+    if [ -z "$machine_ip" ]; then
+        echo "  >> Could not read MachineIp from $CORE_DIR/serverconfig.ini"
+        return 1
+    fi
+
+    case "$machine_ip" in
+        127.0.0.1|::1|localhost*)
+            expected="loopback"
+            log_match="Listening on 127.0.0.1 for |Listening on ::1 for "
+            ss_match="(127\\.0\\.0\\.1|\\[::1\\]):PORT[[:space:]]"
+            ;;
+        *)
+            expected="all interfaces"
+            log_match="Listening on 0.0.0.0 for |Listening on :: for "
+            ss_match="(0\\.0\\.0\\.0|\\[::\\]|\\*):PORT[[:space:]]"
+            ;;
+    esac
+
+    # The log line is written after all three acceptors are initialised, which can be just after
+    # the client port starts accepting, so give it a moment.
+    attempts=0
+    while [ "$attempts" -lt 5 ]; do
+        if grep -Eq "$log_match" "$bind_log"; then
+            break
+        fi
+        sleep 1
+        attempts=$((attempts + 1))
+    done
+    if ! grep -Eq "$log_match" "$bind_log"; then
+        echo "  >> Expected the listener on $expected because MachineIp=$machine_ip"
+        grep -F "Listening on " "$bind_log" | tail -2 | sed 's/^/    /'
+        return 1
+    fi
+
+    if command -v ss >/dev/null 2>&1; then
+        for p in "$(server_port AdministrationConnectionProperties)" \
+                 "$(server_port ClientConnectionProperties)" \
+                 "$(server_port SiteConnectionProperties)"; do
+            [ -n "$p" ] || continue
+            if ! ss -ltn | grep -Eq "${ss_match//PORT/$p}"; then
+                echo "  >> Expected $expected on port $p because MachineIp=$machine_ip"
+                ss -ltn | grep -E ":$p[[:space:]]" | sed 's/^/    /'
+                return 1
+            fi
+        done
+    fi
+
+    echo "  >> Listener is on $expected (MachineIp=$machine_ip)"
+    return 0
 }
 
 # Starts the real server and waits for its client port; $1 is the log file. Sets SERVER_PID,
@@ -558,15 +640,14 @@ start_server()
     if [ "$ready" -ne 1 ]; then
         echo "  >> Server did not accept connections on port $port within ${STARTUP_TIMEOUT}s"
         tail -20 "$run_log" | sed 's/^/    /'
-        kill -TERM "$SERVER_PID" 2>/dev/null
-        sleep 1
-        kill -KILL -"$SERVER_PID" 2>/dev/null
-        kill -KILL "$SERVER_PID" 2>/dev/null
-        wait "$SERVER_PID" 2>/dev/null
-        SERVER_PID=
+        stop_server_force
         return 1
     fi
     echo "  >> Server is accepting connections after $((SECONDS - start))s"
+    if ! check_server_bind_address "$run_log"; then
+        stop_server_force
+        return 1
+    fi
     return 0
 }
 
