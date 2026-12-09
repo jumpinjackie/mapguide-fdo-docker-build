@@ -1523,10 +1523,10 @@ topology.
 
 ### 9.3 The same topology in containers
 
-Nothing in MapGuide knows it is containerised: the server binds all three ports to `0.0.0.0` (or
-`::`) regardless of `MachineIp` — *"For IPv4, always listen to 0.0.0.0 so that the server could be
-connected through any valid v4 addresess"*
-([Server.cpp:361](../mapguide/MgDev/Server/src/Core/Server.cpp#L361)) — and it reaches peers by the
+Nothing in MapGuide knows it is containerised: for any non-loopback `MachineIp` the server binds all
+three ports to `0.0.0.0` (or `::`), while a loopback `MachineIp` (`127.0.0.1`/`::1`) — the
+single-node default — binds that loopback address only
+([Server.cpp:364](../mapguide/MgDev/Server/src/Core/Server.cpp#L364)). It reaches peers by the
 address they advertise. That is compatible with containers, but it moves the problem from
 "configure a host" to "make an address resolvable", and MapGuide is stricter about that than most
 software.
@@ -1602,8 +1602,10 @@ So a stack starts by baking one, which is a new file rather than a change to an 
 # (artifacts/ is gitignored, so copy it in or build with a suitable context)
 FROM ubuntu:22.04
 
-# The installer is a self-extracting shell archive; `file` is needed by its pre-flight checks.
-RUN apt-get update && apt-get install -y file && rm -rf /var/lib/apt/lists/*
+# The installer is a self-extracting shell archive; `file` is needed by its pre-flight checks and
+# `dialog` by its UI path. The apt lists are kept: post_install apt-installs its own runtime
+# dependencies, so an index has to be present when it runs.
+RUN apt-get update && apt-get install -y --no-install-recommends file dialog ca-certificates
 
 ARG MG_INSTALLER
 COPY ${MG_INSTALLER} /tmp/mg-installer.run
@@ -1628,6 +1630,11 @@ docker build -f Dockerfile.mgserver \
   --build-arg MG_INSTALLER=$(basename artifacts/Release/mapguideopensource-*-install.run) \
   -t localhost/mapguide-server:4.0.0 .
 ```
+
+A runnable version of this image and a two-container site is checked in under
+[`dbs/loadbalanced/`](../dbs/loadbalanced/): its `verify.sh` builds the image, starts a site server
+and one support server, and asserts both that registration succeeds with the shared
+`systemcredential` and that it is refused when the two servers present different ones.
 
 #### 9.3.3 The site topology as a compose stack (§9.1 in containers)
 

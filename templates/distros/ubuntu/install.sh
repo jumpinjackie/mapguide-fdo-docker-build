@@ -977,6 +977,21 @@ post_install()
     sed -i 's/Port.*= '"${DEFAULT_ADMIN_PORT}"'/Port = '"${admin_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
     sed -i 's/Port.*= '"${DEFAULT_CLIENT_PORT}"'/Port = '"${client_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
     sed -i 's/Port.*= '"${DEFAULT_SITE_PORT}"'/Port = '"${site_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
+
+    # Generate the per-install internal server-to-server credential, which replaces the old
+    # hard-coded system user/password. It sits next to serverconfig.ini (the server's working
+    # directory) and is read by MgSecurityManager. Keep it across upgrades; in a multi-server
+    # site, copy the same file to every server (including support servers).
+    systemcredential="${MG_INST}/server/bin/systemcredential"
+    if [ ! -f "$systemcredential" ]; then
+        ( umask 077; {
+            head -c 24 /dev/urandom | base64
+            head -c 32 /dev/urandom | base64
+        } > "$systemcredential" )
+        chmod 600 "$systemcredential"
+        echo "[config]: Generated internal system credential"
+    fi
+
     set_font_directories
     echo "[config]: Updating webconfig.ini with configuration choices"
     sed -i 's/IpAddress.*= '"${DEFAULT_SERVER_IP}"'/IpAddress = '"${webtier_server_ip}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini

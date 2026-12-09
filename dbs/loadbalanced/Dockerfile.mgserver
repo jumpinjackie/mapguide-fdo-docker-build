@@ -1,0 +1,38 @@
+# A deployable MapGuide server image for the credential verification stack.
+#
+# The installer is a self-extracting shell archive and is not in the build context by default
+# (artifacts/ is gitignored), so verify.sh stages it under a temporary directory and passes its
+# file name here. Build it by hand with:
+#
+#   docker build -f Dockerfile.mgserver \
+#     --build-arg MG_INSTALLER=$(basename artifacts/Release/mapguideopensource-*-install.run) \
+#     -t localhost/mapguide-verify:local .
+#
+# with the installer copied into the same directory.
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# `file` is used by the installer's pre-flight checks; `dialog` by its UI path. The apt lists are
+# deliberately kept: post_install apt-installs its own runtime dependencies (libxslt1.1, libonig5,
+# and the FDO provider deb packages), so an index has to be present when it runs.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends file dialog ca-certificates
+
+ARG MG_INSTALLER=install.run
+COPY ${MG_INSTALLER} /tmp/mg-installer.run
+
+# --headless is required for the --no-*-start switches to take effect. --with-tomcat is omitted on
+# purpose: this image runs the server only, and Tomcat would pull in a JDK. --no-service-install
+# skips systemd/SysV registration, which a container does not have.
+RUN chmod +x /tmp/mg-installer.run \
+ && /tmp/mg-installer.run -- --headless --no-service-install \
+        --no-mgserver-start --no-httpd-start --no-tomcat-start \
+        --admin-port 2810 --client-port 2811 --site-port 2812 \
+        --with-sdf --with-shp --with-sqlite --with-gdal --with-ogr --with-wfs --with-wms \
+ && rm -f /tmp/mg-installer.run
+
+COPY mgserver-entrypoint.sh /usr/local/bin/mgserver-entrypoint.sh
+RUN chmod +x /usr/local/bin/mgserver-entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/mgserver-entrypoint.sh"]

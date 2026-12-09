@@ -1,0 +1,59 @@
+version: "3"
+
+# A two-server MapGuide site used to verify the internal server-to-server credential
+# (server/bin/systemcredential) over the wire. verify.sh builds the image, starts this stack, and
+# asserts both directions: registration succeeds while both servers present the same file, and is
+# refused when the support server presents a different one.
+#
+# This is not a load-balanced deployment. The site-server + support-server split cannot serve more
+# than one request per cached resource (docs/mapguide-load-balancing-assessment.md, section 9.1.1),
+# so do not read a rendering failure here as a load-balancing regression. Registration, the admin
+# port and the system credential are what this stack exercises.
+#
+# The three internal ports are identical in every container on purpose: a peer's connection
+# properties are built from the site's own MgSiteInfo, so per-container internal ports are not a
+# supported arrangement. Nothing is published to the host - every hop stays on the network below.
+#
+# extra_hosts gives every container a forward *and* reverse lookup for every address it uses.
+# MgIpUtil::HostNameToAddress reverse-resolves a non-loopback address, so without this entry the
+# server fails at startup with MgInvalidIpAddressException before writing a log line.
+
+x-mg-common: &mg-common
+  image: ${MG_VERIFY_IMAGE:-localhost/mapguide-verify:local}
+  restart: "no"
+  extra_hosts:
+    - "mg-site:172.28.0.10"
+    - "mg-worker:172.28.0.11"
+
+services:
+  mg-worker:
+    <<: *mg-common
+    hostname: mg-worker
+    environment:
+      MG_MACHINE_IP: "172.28.0.11"
+      MG_SITE_IP: "172.28.0.10"
+      MG_IS_SITE_SERVER: "0"
+    networks:
+      mg:
+        ipv4_address: 172.28.0.11
+
+  mg-site:
+    <<: *mg-common
+    hostname: mg-site
+    depends_on:
+      - mg-worker
+    environment:
+      MG_MACHINE_IP: "172.28.0.10"
+      MG_SITE_IP: "172.28.0.10"          # equals MachineIp, so this is the site server
+      MG_IS_SITE_SERVER: "1"
+      MG_WORKER_NAME: "mg-worker"
+      MG_WORKER_IP: "172.28.0.11"
+    networks:
+      mg:
+        ipv4_address: 172.28.0.10
+
+networks:
+  mg:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
