@@ -275,11 +275,42 @@ install_prereqs
 
 # Run installer package
 cp /artifacts/"$PACKAGE" /tmp/installer.run
+# The component split and the package loader are configuration-only, so a dry run proves the
+# installer accepts each combination without changing the container.
+for variant in "--no-webtier" "--no-server" "--with-dev-http-server --dev-http-server-port 8010" "--load-packages /tmp"; do
+    echo "Dry-run installer variant: $variant"
+    if ! /tmp/installer.run -- --dry-run --headless $variant; then
+        echo "FATAL: the installer rejected this option combination: $variant"
+        exit 1
+    fi
+done
 # We run mgserver in interactive mode so that the container does not immediately exit, allowing us to fire off our mapagent
 # integration test suite against it from a separate terminal session. Hence the --no-mgserver-start switch
 #
 # Also mixing up various ports from their defaults to verify all the right ports are configured by the installer
-/tmp/installer.run -- --no-mgserver-start --headless --with-sdf --with-shp --with-sqlite --with-gdal --with-ogr --with-wfs --with-wms --with-tomcat --httpd-port $HTTPD_PORT --admin-port 2000 --client-port 2001 --site-port 2002 --tomcat-port 8019
+#
+# A resource package from the test pack exercises --load-packages: the installer must run
+# `mgserver loadpackage` before it skips the server start.
+PACKAGES_DIR=
+TEST_PACK=$(ls /artifacts/mapguide-test-pack-*.tar.gz 2>/dev/null | head -n 1)
+if [ -n "$TEST_PACK" ]; then
+    mkdir -p /tmp/mgpkg
+    if tar -xzf "$TEST_PACK" -C /tmp/mgpkg ./UnitTest/TestData/MappingService/PlotHole.mgp 2>/dev/null; then
+        if mv /tmp/mgpkg/UnitTest/TestData/MappingService/PlotHole.mgp /tmp/mgpkg/ \
+            && rm -rf /tmp/mgpkg/UnitTest; then
+            PACKAGES_DIR=/tmp/mgpkg
+            echo "Resource package for the installer: /tmp/mgpkg/PlotHole.mgp"
+        fi
+    fi
+fi
+INSTALL_ARGS="--no-mgserver-start --headless --with-sdf --with-shp --with-sqlite --with-gdal --with-ogr --with-wfs --with-wms --with-tomcat --httpd-port $HTTPD_PORT --admin-port 2000 --client-port 2001 --site-port 2002 --tomcat-port 8019"
+if [ -n "$PACKAGES_DIR" ]; then
+    INSTALL_ARGS="$INSTALL_ARGS --load-packages $PACKAGES_DIR"
+fi
+if ! /tmp/installer.run -- $INSTALL_ARGS; then
+    echo "FATAL: the installer failed"
+    exit 1
+fi
 post_install
 cd $INST_PATH/server/bin || exit
 # TODO: We should also spin up the bundled mgdevhttpserver and fire off the same mapagent integration test suite against

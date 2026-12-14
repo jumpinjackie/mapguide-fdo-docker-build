@@ -31,6 +31,12 @@ NO_TOMCAT_START=0
 NO_HTTPD_START=0
 INSTALLER_TITLE="MapGuide Open Source installer"
 
+# The MapGuide Server and the Web Tier are separate components. Both are installed by default;
+# --no-server and --no-webtier turn one of them off (a web-tier-only install points at a server on
+# another machine, a server-only install is for a host that gets its web tier elsewhere).
+WITH_SERVER=1
+WITH_WEBTIER=1
+
 DEFAULT_ENABLE_TOMCAT=N
 
 DEFAULT_SERVER_IP="127.0.0.1"
@@ -41,13 +47,21 @@ DEFAULT_SITE_PORT=2812
 
 DEFAULT_HTTPD_PORT=8008
 DEFAULT_TOMCAT_PORT=8009
+DEFAULT_DEV_HTTP_SERVER_PORT=8000
 
 DEFAULT_HTTPD_USER=daemon
 DEFAULT_HTTPD_GROUP=daemon
 
 HAVE_TOMCAT=0
-TOMCAT_AJP_SECRET=mapguide4java
+TOMCAT_AJP_SECRET="mapguide4java"
 TOMCAT_AJP_LISTEN_HOST="127.0.0.1"
+
+# The optional bundled MgDevHttpServer (a MapAgent-only development web server)
+HAVE_DEV_HTTP_SERVER=0
+
+# Optional directory of .mgp resource packages to load into the repository before starting the server
+LOAD_PACKAGES_DIR=""
+PACKAGE_LOAD_FAILED=0
 
 csmap_choice="full"
 
@@ -60,6 +74,7 @@ site_port=2812
 
 httpd_port=8008
 tomcat_port=8009
+dev_http_server_port=8000
 
 httpd_user=daemon
 httpd_group=daemon
@@ -92,6 +107,29 @@ while [ $# -gt 0 ]; do    # Until you run out of parameters...
             ;;
         -no-httpd-start|--no-httpd-start)
             NO_HTTPD_START=1
+            ;;
+        -with-server|--with-server)
+            WITH_SERVER=1
+            ;;
+        -no-server|--no-server)
+            WITH_SERVER=0
+            ;;
+        -with-webtier|--with-webtier)
+            WITH_WEBTIER=1
+            ;;
+        -no-webtier|--no-webtier)
+            WITH_WEBTIER=0
+            ;;
+        -with-dev-http-server|--with-dev-http-server)
+            HAVE_DEV_HTTP_SERVER=1
+            ;;
+        -dev-http-server-port|--dev-http-server-port)
+            dev_http_server_port=$2
+            shift
+            ;;
+        -load-packages|--load-packages)
+            LOAD_PACKAGES_DIR=$2
+            shift
             ;;
         -with-sdf|--with-sdf)
             fdo_provider_choice="$fdo_provider_choice sdf"
@@ -187,23 +225,57 @@ while [ $# -gt 0 ]; do    # Until you run out of parameters...
             echo "  --with-wfs [Include WFS Provider]"
             echo "  --with-wms [Include WMS Provider]"
             echo "  --with-tomcat [Enable Tomcat]"
+            echo "  --with-server / --no-server [Install the MapGuide Server, default: yes]"
+            echo "  --with-webtier / --no-webtier [Install the MapGuide Web Tier, default: yes]"
+            echo "  --with-dev-http-server [Also start the bundled MgDevHttpServer (MapAgent only)]"
             echo "  --no-service-install [Skip service installation]"
             echo "  --no-mgserver-start [Do not start mgserver after installation]"
             echo "  --no-tomcat-start [Do not start tomcat after installation]"
             echo "  --no-httpd-start [Do not start httpd after installation]"
+            echo "  --load-packages [Directory of .mgp packages to load before starting mgserver]"
             echo "  --server-ip [Server IP, default: $DEFAULT_SERVER_IP]"
             echo "  --admin-port [Admin Server Port, default: $DEFAULT_ADMIN_PORT]"
             echo "  --client-port [Client Server Port, default: $DEFAULT_CLIENT_PORT]"
             echo "  --site-port [Site Server Port, default: $DEFAULT_SITE_PORT]"
             echo "  --httpd-port [HTTPD port, default: $DEFAULT_HTTPD_PORT]"
             echo "  --tomcat-port [Tomcat Port, default: $DEFAULT_TOMCAT_PORT]"
+            echo "  --dev-http-server-port [MgDevHttpServer Port, default: $DEFAULT_DEV_HTTP_SERVER_PORT]"
             echo "  --httpd-user [Run HTTPD under this user, default: $DEFAULT_HTTPD_USER]"
-            echo "  --httpd-group [Tomcat Port, default: $DEFAULT_HTTPD_GROUP]"
+            echo "  --httpd-group [Run HTTPD under this group, default: $DEFAULT_HTTPD_GROUP]"
             exit
             ;;
     esac
     shift   # Check next set of parameters.
 done
+
+validate_configuration()
+{
+    # Called once the command line and the UI have both had their say, because either can produce
+    # a combination that would silently install nothing (or configure a component that is absent).
+    if [ "$WITH_SERVER" = "0" ] && [ "$WITH_WEBTIER" = "0" ]; then
+        echo "[install]: ERROR: at least one of the MapGuide Server or the Web Tier must be installed"
+        echo "[install]:        remove --no-server or --no-webtier"
+        exit 1
+    fi
+    if [ "$WITH_SERVER" = "0" ] && [ -n "$LOAD_PACKAGES_DIR" ]; then
+        echo "[install]: ERROR: --load-packages needs the MapGuide Server component"
+        echo "[install]:        packages are loaded into the server's repository"
+        exit 1
+    fi
+    if [ -n "$LOAD_PACKAGES_DIR" ] && [ ! -d "$LOAD_PACKAGES_DIR" ]; then
+        echo "[install]: ERROR: the package directory '$LOAD_PACKAGES_DIR' does not exist"
+        exit 1
+    fi
+    if [ "$WITH_WEBTIER" = "0" ] && [ "$HAVE_TOMCAT" = "1" ]; then
+        echo "[install]: ERROR: --with-tomcat needs the Web Tier component"
+        exit 1
+    fi
+    if [ "$WITH_WEBTIER" = "0" ] && [ "$HAVE_DEV_HTTP_SERVER" = "1" ]; then
+        echo "[install]: ERROR: --with-dev-http-server needs the Web Tier component"
+        echo "[install]:        MgDevHttpServer is part of the bundled web extensions"
+        exit 1
+    fi
+}
 
 dialog_check()
 {
@@ -262,16 +334,29 @@ main()
     if [ "$HEADLESS" != "1" ]
     then
         dialog_welcome
+        dialog_components
         dialog_fdo_provider
-        dialog_server
-        dialog_webtier
+        if [ "$WITH_SERVER" = "1" ]; then
+            dialog_server
+        fi
+        if [ "$WITH_WEBTIER" = "1" ]; then
+            dialog_webtier
+        fi
         dialog_extras
+        if [ "$WITH_SERVER" = "1" ]; then
+            dialog_packages
+        fi
     fi
+    validate_configuration
     dump_configuration
     install_prerequisites
     install_fdo
     install_mapguide_packages
     post_install
+    if [ "$PACKAGE_LOAD_FAILED" = "1" ]; then
+        echo "[install]: ERROR: one or more resource packages could not be loaded"
+        exit 1
+    fi
 }
 
 set_server_vars()
@@ -294,12 +379,22 @@ set_webtier_vars()
     tomcat_port=${4:-$DEFAULT_TOMCAT_PORT}
     httpd_user=${5:-$DEFAULT_HTTPD_USER}
     httpd_group=${6:-$DEFAULT_HTTPD_GROUP}
+    enable_dev_http_server=${7:-N}
+    dev_http_server_port=${8:-$DEFAULT_DEV_HTTP_SERVER_PORT}
     case $enable_tomcat in
         y*|Y*)
             HAVE_TOMCAT=1
             ;;
         *)
             HAVE_TOMCAT=0
+            ;;
+    esac
+    case $enable_dev_http_server in
+        y*|Y*)
+            HAVE_DEV_HTTP_SERVER=1
+            ;;
+        *)
+            HAVE_DEV_HTTP_SERVER=0
             ;;
     esac
 }
@@ -329,6 +424,11 @@ dump_configuration()
     echo " Enable Tomcat: ${HAVE_TOMCAT}"
     echo " Run httpd under user: ${httpd_user}"
     echo " Run httpd under group: ${httpd_group}"
+    echo " Install Server: ${WITH_SERVER}"
+    echo " Install Web Tier: ${WITH_WEBTIER}"
+    echo " Enable MgDevHttpServer: ${HAVE_DEV_HTTP_SERVER}"
+    echo " MgDevHttpServer Port: ${dev_http_server_port}"
+    echo " Load packages from: ${LOAD_PACKAGES_DIR:-none}"
     echo " No service install: ${NO_SERVICE_INSTALL}"
     echo " No mgserver start: ${NO_MGSERVER_START}"
     echo " No httpd start: ${NO_HTTPD_START}"
@@ -337,6 +437,43 @@ dump_configuration()
     if [ "$DRY_RUN" = "1" ]; then
         exit 0
     fi
+}
+
+dialog_components()
+{
+    tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/test$$
+    server_state=OFF
+    webtier_state=OFF
+    if [ "$WITH_SERVER" = "1" ]; then server_state=ON; fi
+    if [ "$WITH_WEBTIER" = "1" ]; then webtier_state=ON; fi
+    $DIALOG --backtitle "$INSTALLER_TITLE" \
+            --title "Components" --clear \
+            --checklist "Check the components you want to install" 15 61 2 \
+            server  "MapGuide Server"   $server_state \
+            webtier "MapGuide Web Tier" $webtier_state 2> $tempfile
+    case $? in
+      1)
+        echo "Cancelled"
+        exit 1;;
+      255)
+        echo "Cancelled"
+        exit 255;;
+    esac
+    components_choice=$(cat $tempfile | sed s/\"//g)
+    WITH_SERVER=0
+    WITH_WEBTIER=0
+    for component in $components_choice
+    do
+        case $component in
+            server)
+                WITH_SERVER=1
+                ;;
+            webtier)
+                WITH_WEBTIER=1
+                ;;
+        esac
+    done
+    rm $tempfile
 }
 
 dialog_welcome()
@@ -434,13 +571,15 @@ dialog_webtier()
     while true; do
         tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/form.$$
         dialog --backtitle "$INSTALLER_TITLE" --title "Web Tier Configuration" \
-                --form "\nSet the port numbers that Apache/Tomcat will listen on.\n\nTomcat only needs to be enabled if you are intending to run Java MapGuide applications" 25 60 16 \
-                "Connect to Server IP:" 1 1 "${DEFAULT_SERVER_IP}"     1 25 25 30 \
-                "Apache Port:"          2 1 "${DEFAULT_HTTPD_PORT}"    2 25 25 30 \
-                "Enable Tomcat (Y/N)?:" 3 1 "${DEFAULT_ENABLE_TOMCAT}" 3 25 1 30 \
-                "Tomcat Port:"          4 1 "${DEFAULT_TOMCAT_PORT}"   4 25 25 30 \
-                "Run httpd as user:"    5 1 "${httpd_user}"            5 25 25 30 \
-                "Run httpd as group:"   6 1 "${httpd_group}"           6 25 25 30 2> $tempfile
+                --form "\nSet the port numbers that Apache/Tomcat will listen on.\n\nTomcat only needs to be enabled if you are intending to run Java MapGuide applications.\n\nMgDevHttpServer is an optional MapAgent-only development server that runs alongside Apache." 25 60 16 \
+                "Connect to Server IP:"   1 1 "${DEFAULT_SERVER_IP}"     1 25 25 30 \
+                "Apache Port:"           2 1 "${DEFAULT_HTTPD_PORT}"    2 25 25 30 \
+                "Enable Tomcat (Y/N)?:"  3 1 "${DEFAULT_ENABLE_TOMCAT}" 3 25 1 30 \
+                "Tomcat Port:"           4 1 "${DEFAULT_TOMCAT_PORT}"   4 25 25 30 \
+                "Run httpd as user:"     5 1 "${httpd_user}"            5 25 25 30 \
+                "Run httpd as group:"    6 1 "${httpd_group}"           6 25 25 30 \
+                "MgDevHttpServer (Y/N)?:"  7 1 "N"                    7 25 1 30 \
+                "MgDevHttpServer Port:"  8 1 "${DEFAULT_DEV_HTTP_SERVER_PORT}" 8 25 25 30 2> $tempfile
         case $? in
           1)
             echo "Cancelled"
@@ -458,6 +597,24 @@ dialog_webtier()
         dialog --backtitle "$INSTALLER_TITLE" --title "Web Tier Configuration" --msgbox \
                 "The user '${httpd_user}' or group '${httpd_group}' does not exist on this system.\n\nAccounts present: ${candidates:-none detected}\n\nEnter an existing user and group." 12 62
     done
+}
+
+dialog_packages()
+{
+    tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/form.$$
+    dialog --backtitle "$INSTALLER_TITLE" --title "Resource Packages" \
+            --form "\nOptionally load every .mgp resource package in a directory before the server is started.\n\nLeave blank to load none." 15 70 2 \
+            "Packages directory:" 1 1 "${LOAD_PACKAGES_DIR}" 1 25 45 0 2> $tempfile
+    case $? in
+      1)
+        echo "Cancelled"
+        exit 1;;
+      255)
+        echo "Cancelled"
+        exit 255;;
+    esac
+    LOAD_PACKAGES_DIR=$(cat $tempfile)
+    rm $tempfile
 }
 
 dialog_extras()
@@ -575,9 +732,11 @@ install_prerequisites()
     # The binaries bundle every library they need other than the system C/C++ runtime (glibc,
     # libstdc++, libgcc_s); see the "Generic build runtime requirements" section in the README
     # for the few system packages the web tier and the optional tools rely on.
-    require_httpd_identity
     check_utf8_locale
-    check_libcrypt
+    if [ "$WITH_WEBTIER" = "1" ]; then
+        require_httpd_identity
+        check_libcrypt
+    fi
 
     if [ ${HAVE_TOMCAT} = "1" ]; then
         # However, we should still check if java is present if tomcat is enabled
@@ -901,7 +1060,27 @@ install_mapguide_packages()
     # as a mount point -- so create it and copy the contents: `cp -R <dir> <existing dir>` would put
     # the tree one level too deep and leave ${MG_INST} with nothing in it.
     mkdir -p ${MG_INST}
-    cp -R mapguideopensource-${MGVER_MAJOR_MINOR_REV}/. ${MG_INST}/
+    # lib64 and share hold the libraries and the CS-Map dictionaries, which either component needs.
+    copy_install_dir lib64
+    copy_install_dir share
+    if [ "$WITH_SERVER" = "1" ]; then
+        copy_install_dir server
+    fi
+    if [ "$WITH_WEBTIER" = "1" ]; then
+        copy_install_dir webserverextensions
+    fi
+}
+
+# $1 = a top-level directory of the packaged install tree
+copy_install_dir()
+{
+    src="mapguideopensource-${MGVER_MAJOR_MINOR_REV}/$1"
+    if [ ! -d "$src" ]; then
+        echo "[install]: FATAL - the installer's MapGuide tree has no $1 directory"
+        exit 1
+    fi
+    mkdir -p "${MG_INST}/$1"
+    cp -R "$src/." "${MG_INST}/$1/"
 }
 
 # The server reads fonts only from the directories named by LinuxFontDirectories, whose shipped
@@ -1005,50 +1184,143 @@ start_service()
     fi
 }
 
+# $1 = service name. A component that a previous install enabled, but this one was told not to
+# install, must not keep starting at boot.
+remove_systemd_service()
+{
+    if [ -f "/etc/systemd/system/$1.service" ]; then
+        systemctl disable "$1.service" > /dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/$1.service"
+    fi
+}
+
+# $1 = service name
+remove_sysv_service()
+{
+    if [ -e "/etc/init.d/$1" ]; then
+        if command -v update-rc.d > /dev/null 2>&1; then
+            update-rc.d -f "$1" remove > /dev/null 2>&1 || true
+        elif command -v chkconfig > /dev/null 2>&1; then
+            chkconfig --del "$1" > /dev/null 2>&1 || true
+        fi
+        rm -f "/etc/init.d/$1"
+    fi
+}
+
+# Mirrors server/bin/mgserver.sh so a one-shot mgserver command (loadpackage) runs with the same
+# library and message-catalogue environment as the installed launcher.
+open_mgserver_env()
+{
+    export LD_LIBRARY_PATH="${FDO_INST}/lib64:${MG_INST}/lib64:${MG_INST}/server/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export NLSPATH="${FDO_INST}/nls/%N${NLSPATH:+:$NLSPATH}"
+    if [ "$(locale charmap 2>/dev/null)" != "UTF-8" ]; then
+        for mg_utf8 in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+            if LC_ALL="$mg_utf8" locale charmap 2>/dev/null | grep -qx "UTF-8"; then
+                export LANG="$mg_utf8"
+                export LC_ALL="$mg_utf8"
+                break
+            fi
+        done
+    fi
+    mkdir -p /var/lock/mgserver 2> /dev/null || true
+}
+
+# Loads every .mgp package in $LOAD_PACKAGES_DIR through the server's own loadpackage command, one
+# server process per package, before the server daemon is started. A package that fails to load is
+# reported and the installer exits non-zero at the end rather than pretending the deployment is as
+# configured.
+load_packages()
+{
+    if [ -z "$LOAD_PACKAGES_DIR" ]; then
+        return 0
+    fi
+    echo "[install]: Loading .mgp packages from ${LOAD_PACKAGES_DIR}"
+    found=0
+    # set -f disables pathname expansion, so globs cannot be used here; split the find output on
+    # newlines instead (a .mgp file name containing a newline is not something to support).
+    saved_ifs=$IFS
+    IFS='
+'
+    for pkg in $(find "$LOAD_PACKAGES_DIR" -maxdepth 1 -type f -name '*.mgp' | sort); do
+        found=1
+        echo "[install]: Loading package: $(basename "$pkg")"
+        # A one-shot server can wedge in exit-time teardown, so bound it rather than let the
+        # installer hang after the package has already been applied.
+        if ( cd "${MG_INST}/server/bin" || exit 1; open_mgserver_env; timeout 600 ./mgserver loadpackage "$pkg" ); then
+            echo "[install]: Loaded $(basename "$pkg")"
+        else
+            echo "[install]: WARNING - failed to load $(basename "$pkg")"
+            PACKAGE_LOAD_FAILED=1
+        fi
+    done
+    IFS=$saved_ifs
+    if [ "$found" = "0" ]; then
+        echo "[install]: WARNING - no .mgp packages found in ${LOAD_PACKAGES_DIR}"
+    fi
+}
+
 post_install()
 {
-    # Every setting below is edited in the installed tree, so an install that produced none would
-    # otherwise fail with sed's "can't read ...: No such file or directory" and look like a font or
-    # configuration problem rather than an empty installer.
-    if [ ! -f "${MG_INST}/server/bin/serverconfig.ini" ]; then
+    # Each component the installer was told to install must actually be there, or the sed below
+    # fails with "can't read ...: No such file or directory" and looks like a font or configuration
+    # problem rather than an installer that produced nothing for that component.
+    if [ "$WITH_SERVER" = "1" ] && [ ! -f "${MG_INST}/server/bin/serverconfig.ini" ]; then
         echo "[install]: FATAL - ${MG_INST} has no server/bin/serverconfig.ini"
-        echo "[install]: this installer did not populate ${MG_INST}; nothing can be configured"
+        echo "[install]: this installer did not populate the MapGuide Server component"
         exit 1
     fi
-    echo "[config]: Updating serverconfig.ini with configuration choices"
-    sed -i 's/MachineIp.*= '"${DEFAULT_SERVER_IP}"'/MachineIp = '"${server_ip}"'/g' ${MG_INST}/server/bin/serverconfig.ini
-    sed -i 's/IpAddress.*= '"${DEFAULT_SERVER_IP}"'/IpAddress = '"${server_ip}"'/g' ${MG_INST}/server/bin/serverconfig.ini
-    sed -i 's/Port.*= '"${DEFAULT_ADMIN_PORT}"'/Port = '"${admin_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
-    sed -i 's/Port.*= '"${DEFAULT_CLIENT_PORT}"'/Port = '"${client_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
-    sed -i 's/Port.*= '"${DEFAULT_SITE_PORT}"'/Port = '"${site_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
-
-    # Generate the per-install internal server-to-server credential, which replaces the old
-    # hard-coded system user/password. It sits next to serverconfig.ini (the server's working
-    # directory) and is read by MgSecurityManager. Keep it across upgrades; in a multi-server
-    # site, copy the same file to every server (including support servers).
-    systemcredential="${MG_INST}/server/bin/systemcredential"
-    if [ ! -f "$systemcredential" ]; then
-        ( umask 077; {
-            head -c 24 /dev/urandom | base64
-            head -c 32 /dev/urandom | base64
-        } > "$systemcredential" )
-        chmod 600 "$systemcredential"
-        echo "[config]: Generated internal system credential"
+    if [ "$WITH_WEBTIER" = "1" ] && [ ! -f "${MG_INST}/webserverextensions/www/webconfig.ini" ]; then
+        echo "[install]: FATAL - ${MG_INST} has no webserverextensions/www/webconfig.ini"
+        echo "[install]: this installer did not populate the MapGuide Web Tier component"
+        exit 1
     fi
 
-    set_font_directories
-    echo "[config]: Updating webconfig.ini with configuration choices"
-    sed -i 's/IpAddress.*= '"${DEFAULT_SERVER_IP}"'/IpAddress = '"${webtier_server_ip}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
-    sed -i 's/Port.*= '"${DEFAULT_ADMIN_PORT}"'/Port = '"${admin_port}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
-    sed -i 's/Port.*= '"${DEFAULT_CLIENT_PORT}"'/Port = '"${client_port}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
-    sed -i 's/Port.*= '"${DEFAULT_SITE_PORT}"'/Port = '"${site_port}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
-    echo "[config]: Updating httpd.conf with configuration choices"
-    sed -i 's/Listen '"${DEFAULT_HTTPD_PORT}"'/Listen '"${httpd_port}"'/g' ${MG_INST}/webserverextensions/apache2/conf/httpd.conf
-    sed -i 's/User '"${DEFAULT_HTTPD_USER}"'/User '"${httpd_user}"'/g' ${MG_INST}/webserverextensions/apache2/conf/httpd.conf
-    sed -i 's/Group '"${DEFAULT_HTTPD_GROUP}"'/Group '"${httpd_group}"'/g' ${MG_INST}/webserverextensions/apache2/conf/httpd.conf
-    echo "[config]: Updating OGC configuration files with configuration choices"
-    sed -i 's/'"localhost:${DEFAULT_HTTPD_PORT}"'/'"localhost:${httpd_port}"'/g' ${MG_INST}/server/Wfs/OgcWfsService.config.awd
-    sed -i 's/'"localhost:${DEFAULT_HTTPD_PORT}"'/'"localhost:${httpd_port}"'/g' ${MG_INST}/server/Wms/OgcWmsService.config.awd
+    if [ "$WITH_SERVER" = "1" ]; then
+        echo "[config]: Updating serverconfig.ini with configuration choices"
+        sed -i 's/MachineIp.*= '"${DEFAULT_SERVER_IP}"'/MachineIp = '"${server_ip}"'/g' ${MG_INST}/server/bin/serverconfig.ini
+        sed -i 's/IpAddress.*= '"${DEFAULT_SERVER_IP}"'/IpAddress = '"${server_ip}"'/g' ${MG_INST}/server/bin/serverconfig.ini
+        sed -i 's/Port.*= '"${DEFAULT_ADMIN_PORT}"'/Port = '"${admin_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
+        sed -i 's/Port.*= '"${DEFAULT_CLIENT_PORT}"'/Port = '"${client_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
+        sed -i 's/Port.*= '"${DEFAULT_SITE_PORT}"'/Port = '"${site_port}"'/g' ${MG_INST}/server/bin/serverconfig.ini
+
+        # Generate the per-install internal server-to-server credential, which replaces the old
+        # hard-coded system user/password. It sits next to serverconfig.ini (the server's working
+        # directory) and is read by MgSecurityManager. Keep it across upgrades; in a multi-server
+        # site, copy the same file to every server (including support servers).
+        systemcredential="${MG_INST}/server/bin/systemcredential"
+        if [ ! -f "$systemcredential" ]; then
+            ( umask 077; {
+                head -c 24 /dev/urandom | base64
+                head -c 32 /dev/urandom | base64
+            } > "$systemcredential" )
+            chmod 600 "$systemcredential"
+            echo "[config]: Generated internal system credential"
+        fi
+
+        set_font_directories
+        # The OGC service descriptions name the web tier's address. The server owns these files
+        # (they are under server/Wfs and server/Wms), so they are configured with the server even
+        # when the web tier is installed on another host, using the port the caller supplied.
+        echo "[config]: Updating OGC configuration files with configuration choices"
+        sed -i 's/'"localhost:${DEFAULT_HTTPD_PORT}"'/'"localhost:${httpd_port}"'/g' ${MG_INST}/server/Wfs/OgcWfsService.config.awd
+        sed -i 's/'"localhost:${DEFAULT_HTTPD_PORT}"'/'"localhost:${httpd_port}"'/g' ${MG_INST}/server/Wms/OgcWmsService.config.awd
+    else
+        echo "[config]: Skipping MapGuide Server configuration"
+    fi
+
+    if [ "$WITH_WEBTIER" = "1" ]; then
+        echo "[config]: Updating webconfig.ini with configuration choices"
+        sed -i 's/IpAddress.*= '"${DEFAULT_SERVER_IP}"'/IpAddress = '"${webtier_server_ip}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
+        sed -i 's/Port.*= '"${DEFAULT_ADMIN_PORT}"'/Port = '"${admin_port}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
+        sed -i 's/Port.*= '"${DEFAULT_CLIENT_PORT}"'/Port = '"${client_port}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
+        sed -i 's/Port.*= '"${DEFAULT_SITE_PORT}"'/Port = '"${site_port}"'/g' ${MG_INST}/webserverextensions/www/webconfig.ini
+        echo "[config]: Updating httpd.conf with configuration choices"
+        sed -i 's/Listen '"${DEFAULT_HTTPD_PORT}"'/Listen '"${httpd_port}"'/g' ${MG_INST}/webserverextensions/apache2/conf/httpd.conf
+        sed -i 's/User '"${DEFAULT_HTTPD_USER}"'/User '"${httpd_user}"'/g' ${MG_INST}/webserverextensions/apache2/conf/httpd.conf
+        sed -i 's/Group '"${DEFAULT_HTTPD_GROUP}"'/Group '"${httpd_group}"'/g' ${MG_INST}/webserverextensions/apache2/conf/httpd.conf
+    else
+        echo "[config]: Skipping MapGuide Web Tier configuration"
+    fi
 
     if [ ${HAVE_TOMCAT} = "1" ]; then
         echo "[config]: Writing workers.properties for mod_jk"
@@ -1072,21 +1344,32 @@ EOF
         echo "[config]: Skipping tomcat configuration"
     fi
 
-    echo "[config]: Ensuring key directories exist"
-    mkdir -p ${MG_INST}/webserverextensions/apache2/logs
-    mkdir -p ${MG_INST}/webserverextensions/Temp
-    mkdir -p ${MG_INST}/webserverextensions/www/fusion/lib/tcpdf/cache
+    if [ "$WITH_WEBTIER" = "1" ]; then
+        echo "[config]: Ensuring key directories exist"
+        mkdir -p ${MG_INST}/webserverextensions/apache2/logs
+        mkdir -p ${MG_INST}/webserverextensions/Temp
+        mkdir -p ${MG_INST}/webserverextensions/www/fusion/lib/tcpdf/cache
 
-    echo "[config]: Fixing permissions for certain folders"
-    chmod 770 ${MG_INST}/webserverextensions/Temp
+        echo "[config]: Fixing permissions for certain folders"
+        chmod 770 ${MG_INST}/webserverextensions/Temp
 
-    if id "$httpd_user" >/dev/null 2>&1; then
-        echo "[config]: chown-ing some key directories to user '$httpd_user'"
-        chown ${httpd_user}:${httpd_group} ${MG_INST}/webserverextensions/Temp
-        chown ${httpd_user}:${httpd_group} ${MG_INST}/webserverextensions/www/fusion/lib/tcpdf/cache
+        if id "$httpd_user" >/dev/null 2>&1; then
+            echo "[config]: chown-ing some key directories to user '$httpd_user'"
+            chown ${httpd_user}:${httpd_group} ${MG_INST}/webserverextensions/Temp
+            chown ${httpd_user}:${httpd_group} ${MG_INST}/webserverextensions/www/fusion/lib/tcpdf/cache
+        else
+            echo "[config]: User '$httpd_user' does not exist. Will not attempt any chown-ing of certain directories for temporary data"
+            echo "[config]: Some web application behaviour may not work properly"
+        fi
+    fi
+
+    # The development server listens where the MapGuide Server does when both are on this host (the
+    # configured --server-ip); in a web-tier-only install that address is the remote server's, so it
+    # listens on all interfaces instead, as the bundled Apache listener does.
+    if [ "$WITH_SERVER" = "1" ]; then
+        dev_http_server_bind=$server_ip
     else
-        echo "[config]: User '$httpd_user' does not exist. Will not attempt any chown-ing of certain directories for temporary data"
-        echo "[config]: Some web application behaviour may not work properly"
+        dev_http_server_bind=0.0.0.0
     fi
 
     if ! services_install_enabled;
@@ -1096,7 +1379,8 @@ EOF
         echo "[config]: Registering systemd services"
         mkdir -p /etc/systemd/system
 
-        cat << EOF > /etc/systemd/system/mapguide.service
+        if [ "$WITH_SERVER" = "1" ]; then
+            cat << EOF > /etc/systemd/system/mapguide.service
 [Unit]
 Description=MapGuide Server
 After=network.target
@@ -1113,8 +1397,12 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+        else
+            remove_systemd_service mapguide
+        fi
 
-        cat << EOF > /etc/systemd/system/apache-mapguide.service
+        if [ "$WITH_WEBTIER" = "1" ]; then
+            cat << EOF > /etc/systemd/system/apache-mapguide.service
 [Unit]
 Description=Apache HTTP Server (MapGuide)
 After=network.target mapguide.service
@@ -1132,8 +1420,8 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-        if [ "${HAVE_TOMCAT}" = "1" ]; then
-            cat << EOF > /etc/systemd/system/tomcat-mapguide.service
+            if [ "${HAVE_TOMCAT}" = "1" ]; then
+                cat << EOF > /etc/systemd/system/tomcat-mapguide.service
 [Unit]
 Description=Tomcat servlet engine (MapGuide)
 After=network.target
@@ -1151,26 +1439,57 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
-        else
-            # A previous install may have enabled Tomcat; do not leave it starting at boot.
-            if [ -f /etc/systemd/system/tomcat-mapguide.service ]; then
-                systemctl disable tomcat-mapguide.service || true
-                rm -f /etc/systemd/system/tomcat-mapguide.service
+            else
+                remove_systemd_service tomcat-mapguide
             fi
+        else
+            remove_systemd_service apache-mapguide
+            remove_systemd_service tomcat-mapguide
+        fi
+
+        if [ "$HAVE_DEV_HTTP_SERVER" = "1" ]; then
+            cat << EOF > /etc/systemd/system/mgdevhttpserver-mapguide.service
+[Unit]
+Description=MapGuide development HTTP server
+After=network.target mapguide.service
+
+[Service]
+Type=simple
+UMask=0022
+WorkingDirectory=${MG_INST}/webserverextensions/bin
+ExecStart=${MG_INST}/webserverextensions/bin/mgdevhttpserver -r ${MG_INST}/webserverextensions/www -w ${MG_INST}/webserverextensions/www/webconfig.ini -m ${MG_INST}/share/gis/coordsys/ -b ${dev_http_server_bind} -p ${dev_http_server_port}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        else
+            remove_systemd_service mgdevhttpserver-mapguide
         fi
 
         systemctl daemon-reload || echo "[config]: WARNING - systemctl daemon-reload failed"
-        systemctl enable mapguide.service apache-mapguide.service || echo "[config]: WARNING - could not enable mapguide/apache-mapguide services"
-        if [ "${HAVE_TOMCAT}" = "1" ]; then
-            systemctl enable tomcat-mapguide.service || echo "[config]: WARNING - could not enable tomcat-mapguide.service"
+        services_to_enable=
+        if [ "$WITH_SERVER" = "1" ]; then services_to_enable="$services_to_enable mapguide.service"; fi
+        if [ "$WITH_WEBTIER" = "1" ]; then services_to_enable="$services_to_enable apache-mapguide.service"; fi
+        if [ "$HAVE_TOMCAT" = "1" ]; then services_to_enable="$services_to_enable tomcat-mapguide.service"; fi
+        if [ "$HAVE_DEV_HTTP_SERVER" = "1" ]; then services_to_enable="$services_to_enable mgdevhttpserver-mapguide.service"; fi
+        if [ -n "$services_to_enable" ]; then
+            systemctl enable $services_to_enable || echo "[config]: WARNING - could not enable:$services_to_enable"
         fi
     else
         echo "[config]: Registering SysV services"
         mkdir -p /etc/init.d
-        ln -sf ${MG_INST}/server/bin/mapguidectl /etc/init.d/mapguide
-        # apachectl is a control script, not an init script: it carries no LSB/chkconfig header, so
-        # update-rc.d and chkconfig cannot register a symlink to it. Wrap it in one that does.
-        cat << EOF > /etc/init.d/apache-mapguide
+        if [ "$WITH_SERVER" = "1" ]; then
+            ln -sf ${MG_INST}/server/bin/mapguidectl /etc/init.d/mapguide
+            register_sysv_service mapguide 35 65
+        else
+            remove_sysv_service mapguide
+        fi
+        if [ "$WITH_WEBTIER" = "1" ]; then
+            # apachectl is a control script, not an init script: it carries no LSB/chkconfig header, so
+            # update-rc.d and chkconfig cannot register a symlink to it. Wrap it in one that does.
+            cat << EOF > /etc/init.d/apache-mapguide
 #!/bin/sh
 ### BEGIN INIT INFO
 # Provides:          apache-mapguide
@@ -1186,28 +1505,98 @@ EOF
 
 exec "${MG_INST}/webserverextensions/apache2/bin/apachectl" "\$@"
 EOF
-        chmod +x /etc/init.d/apache-mapguide
-        register_sysv_service mapguide 35 65
-        register_sysv_service apache-mapguide 30 70
+            chmod +x /etc/init.d/apache-mapguide
+            register_sysv_service apache-mapguide 30 70
+        else
+            remove_sysv_service apache-mapguide
+        fi
+        if [ "$HAVE_DEV_HTTP_SERVER" = "1" ]; then
+            cat << EOF > /etc/init.d/mgdevhttpserver-mapguide
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          mgdevhttpserver-mapguide
+# Required-Start:    \$network \$remote_fs
+# Required-Stop:     \$network \$remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: MapGuide development HTTP server
+### END INIT INFO
+# chkconfig: 345 30 70
+# description: MapGuide development HTTP server
+# processname: mgdevhttpserver
+
+PIDFILE=/var/run/mgdevhttpserver-mapguide.pid
+start()
+{
+    if [ -f "\$PIDFILE" ] && kill -0 "\$(cat "\$PIDFILE")" 2>/dev/null; then
+        echo "mgdevhttpserver already running"
+        return 0
+    fi
+    cd "${MG_INST}/webserverextensions/bin" || return 1
+    ./mgdevhttpserver -r "${MG_INST}/webserverextensions/www" -w "${MG_INST}/webserverextensions/www/webconfig.ini" -m "${MG_INST}/share/gis/coordsys/" -b ${dev_http_server_bind} -p ${dev_http_server_port} > /var/log/mgdevhttpserver-mapguide.log 2>&1 &
+    echo \$! > "\$PIDFILE"
+}
+stop()
+{
+    if [ -f "\$PIDFILE" ]; then
+        kill "\$(cat "\$PIDFILE")" 2>/dev/null || true
+        rm -f "\$PIDFILE"
+    fi
+}
+case "\$1" in
+ start) start ;;
+ stop) stop ;;
+ restart) stop; start ;;
+ *) echo "Usage: \$0 {start|stop|restart}"; exit 1 ;;
+esac
+EOF
+            chmod +x /etc/init.d/mgdevhttpserver-mapguide
+            register_sysv_service mgdevhttpserver-mapguide 30 70
+        else
+            remove_sysv_service mgdevhttpserver-mapguide
+        fi
+        if [ "$HAVE_TOMCAT" = "0" ]; then
+            remove_sysv_service tomcat-mapguide
+        fi
     fi
     
-    if [ "$NO_HTTPD_START" = "1" ];
-    then
-        echo "[install]: Skipping httpd auto-start as --no-httpd-start specified"
-    elif ! services_install_enabled; then
-        echo "[install]: Skipping httpd auto-start as --no-service-install specified"
+    if [ "$WITH_WEBTIER" = "1" ]; then
+        if [ "$NO_HTTPD_START" = "1" ];
+        then
+            echo "[install]: Skipping httpd auto-start as --no-httpd-start specified"
+        elif ! services_install_enabled; then
+            echo "[install]: Skipping httpd auto-start as --no-service-install specified"
+        else
+            echo "[install]: Starting httpd"
+            start_service apache-mapguide
+        fi
     else
-        echo "[install]: Starting httpd"
-        start_service apache-mapguide
+        echo "[install]: Skipping httpd start as the web tier is not installed"
     fi
-    if [ "$NO_MGSERVER_START" = "1" ];
+    if [ "$WITH_SERVER" = "1" ];
     then
-        echo "[install]: Skipping mgserver auto-start as --no-mgserver-start specified"
-    elif ! services_install_enabled; then
-        echo "[install]: Skipping mgserver auto-start as --no-service-install specified"
+        # Packages are loaded before the daemon starts, which is what lets mgserver loadpackage own
+        # the ports for its one-shot server process.
+        load_packages
+        if [ "$NO_MGSERVER_START" = "1" ];
+        then
+            echo "[install]: Skipping mgserver auto-start as --no-mgserver-start specified"
+        elif ! services_install_enabled; then
+            echo "[install]: Skipping mgserver auto-start as --no-service-install specified"
+        else
+            echo "[install]: Starting mgserver"
+            start_service mapguide
+        fi
     else
-        echo "[install]: Starting mgserver"
-        start_service mapguide
+        echo "[install]: Skipping mgserver start as the server is not installed"
+    fi
+    if [ "$HAVE_DEV_HTTP_SERVER" = "1" ]; then
+        if ! services_install_enabled; then
+            echo "[install]: Skipping MgDevHttpServer auto-start as --no-service-install specified"
+        else
+            echo "[install]: Starting MgDevHttpServer"
+            start_service mgdevhttpserver-mapguide
+        fi
     fi
     if [ "$HAVE_TOMCAT" = "0" ];
     then

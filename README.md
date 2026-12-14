@@ -1044,6 +1044,37 @@ npx httpyac post_install_checks.http --all --bail --output headers
 npx httpyac _teardown.http --all --bail --output headers
 ```
 
+# Linux installer options
+
+The generated `.run` installers (`templates/distros/{generic,ubuntu}/install.sh`) accept options after
+a `--`, and `--headless` is what makes them non-interactive:
+
+```
+/tmp/mapguideopensource-<ver>-<distro>-install.run -- --headless --no-httpd-start --with-sdf ...
+```
+
+`--help` prints the full list. The options that decide *what* is installed, rather than how it is
+configured, are:
+
+| Option | Effect |
+|--------|--------|
+| `--no-server` | Do not install the MapGuide Server component, for a web-tier-only deployment. `--with-server` turns it back on. |
+| `--no-webtier` | Do not install the MapGuide Web Tier (the web extensions and the bundled Apache/PHP), for a server-only deployment. The server's own OGC configuration files are still configured. |
+| `--with-tomcat` / `--tomcat-port` | Enable Tomcat and set its AJP port. Implies the web tier. |
+| `--with-dev-http-server` / `--dev-http-server-port` | Also register and start the bundled `mgdevhttpserver`, a MapAgent-only development HTTP server (`webserverextensions/bin/mgdevhttpserver`) on a separate port (default 8000). It runs alongside Apache and is useful for a MapAgent endpoint without PHP. |
+| `--load-packages <dir>` | Load every `.mgp` resource package in `<dir>` with `mgserver loadpackage` before the server daemon is started. Requires the server component; a package that fails to load makes the installer exit non-zero. |
+| `--httpd-user` / `--httpd-group` | The account the bundled Apache runs as (the installer does not create it). |
+| `--with-rdbms` | Include all RDBMS providers (ODBC, MySQL, PostgreSQL/PostGIS, SQL Server Spatial). |
+| `--no-service-install` | Skip service registration. `--no-mgserver-start`, `--no-httpd-start` and `--no-tomcat-start` skip only the corresponding start. |
+| `--dry-run` | Print the resolved configuration and exit without installing anything. |
+
+With `--no-server`, `--server-ip` (or the interactive "Connect to Server IP") names the remote
+server the web tier talks to. At least one of the server and web tier must be selected;
+`--no-server --no-webtier` is rejected. An interactive install offers the same component choice
+first, and the web tier dialog carries the Tomcat and MgDevHttpServer options. Unknown or inconsistent combinations (for example `--no-webtier`
+with `--with-tomcat`, or `--load-packages` with `--no-server`) are rejected before anything is
+installed.
+
 # A special note for Ubuntu 22.04 docker hosts
 
 ASAN in llvm 14 provided in ubuntu 22.04 is incompatible with high-entropy ASLR in much newer
