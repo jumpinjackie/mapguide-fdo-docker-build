@@ -1584,7 +1584,7 @@ All three must be reachable **within** the stack. Only the Web Tier's need publi
 
 **One consequence of [§9.1](#91-site-server--two-renderingmapping-servers-the-documented-topology--and-why-it-does-not-work) to carry over:** the installer can only produce a *site* server, because
 `--server-ip` writes the same value to `MachineIp` and `SiteConnectionProperties.IpAddress`
-([install.sh:1224](../templates/distros/ubuntu/install.sh#L1224) — two `sed` lines, one per key). That
+([install.sh:1203](../templates/distros/ubuntu/install.sh#L1203) — two `sed` lines, one per key). That
 happens to be exactly the site-server rule from [§2.3](#23-site-server-vs-support-server-is-decided-by-one-property), so a support-server image needs a post-install
 override of `SiteService` and the site address. [§9.3.3](#933-the-site-topology-as-a-compose-stack-91-in-containers) does that in the entrypoint.
 
@@ -1610,7 +1610,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends file dialog ca-
 ARG MG_INSTALLER
 COPY ${MG_INSTALLER} /tmp/mg-installer.run
 
-# --headless is required for the --no-*-start switches to take effect (install.sh:1507-1536).
+# --headless is required for the --no-*-start switches to take effect (install.sh:1486-1515).
 # --with-tomcat is deliberately omitted: the server does not need it, or the JDK it pulls in.
 RUN chmod +x /tmp/mg-installer.run \
  && /tmp/mg-installer.run -- --headless --no-service-install \
@@ -1826,7 +1826,7 @@ networks:
 
 The Web Tier's `IPAddress` list lives in its own `webconfig.ini`
 (`<prefix>/webserverextensions/www/webconfig.ini` on install —
-[install.sh:1257](../templates/distros/ubuntu/install.sh#L1257)) and is where [§4.1](#41-ipaddress-is-a-list-not-an-address)'s undocumented
+[install.sh:1236](../templates/distros/ubuntu/install.sh#L1236)) and is where [§4.1](#41-ipaddress-is-a-list-not-an-address)'s undocumented
 comma-separated list goes:
 
 ```

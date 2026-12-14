@@ -439,6 +439,29 @@ dump_configuration()
     fi
 }
 
+# $1 = dialog exit status, $2 = the file its stderr was captured to (or empty).
+# dialog returns 0 on OK, 1 on Cancel, 255 on Escape and another non-zero value on an error.
+# Under `set -e`, a bare `dialog ...` that fails terminates the script before its status can be
+# checked, and because stderr is redirected to the temp file the error message disappears with it
+# (the installer just exits silently). Capture the status in a `||` list and report here instead.
+check_dialog_status()
+{
+    _cds_status=$1
+    _cds_tempfile=$2
+    if [ "$_cds_status" = "0" ]; then
+        return 0
+    fi
+    if [ "$_cds_status" = "1" ] || [ "$_cds_status" = "255" ]; then
+        echo "Cancelled"
+        exit "$_cds_status"
+    fi
+    echo "[install]: ERROR: dialog failed (exit $_cds_status)"
+    if [ -n "$_cds_tempfile" ] && [ -f "$_cds_tempfile" ]; then
+        cat "$_cds_tempfile"
+    fi
+    exit 1
+}
+
 dialog_components()
 {
     tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/test$$
@@ -446,19 +469,13 @@ dialog_components()
     webtier_state=OFF
     if [ "$WITH_SERVER" = "1" ]; then server_state=ON; fi
     if [ "$WITH_WEBTIER" = "1" ]; then webtier_state=ON; fi
+    status=0
     $DIALOG --backtitle "$INSTALLER_TITLE" \
             --title "Components" --clear \
             --checklist "Check the components you want to install" 15 61 2 \
             server  "MapGuide Server"   $server_state \
-            webtier "MapGuide Web Tier" $webtier_state 2> $tempfile
-    case $? in
-      1)
-        echo "Cancelled"
-        exit 1;;
-      255)
-        echo "Cancelled"
-        exit 255;;
-    esac
+            webtier "MapGuide Web Tier" $webtier_state 2> $tempfile || status=$?
+    check_dialog_status "$status" "$tempfile"
     components_choice=$(cat $tempfile | sed s/\"//g)
     WITH_SERVER=0
     WITH_WEBTIER=0
@@ -478,18 +495,11 @@ dialog_components()
 
 dialog_welcome()
 {
+    status=0
     $DIALOG --backtitle "$INSTALLER_TITLE" \
             --title "Welcome" --clear \
-            --yesno "Welcome to the MapGuide Open Source installer. Would you like to proceed?" 10 30
-
-    case $? in
-      1)
-        echo "Cancelled"
-        exit 1;;
-      255)
-        echo "Cancelled"
-        exit 255;;
-    esac
+            --yesno "Welcome to the MapGuide Open Source installer. Would you like to proceed?" 10 30 || status=$?
+    check_dialog_status "$status" ""
 }
 
 dialog_fdo_provider()
@@ -499,13 +509,14 @@ dialog_fdo_provider()
 
     #arcsde    	"OSGeo FDO Provider for ArcSDE" off \
     # Disable RDBMS provider selection by default
+    status=0
     $DIALOG --backtitle "$INSTALLER_TITLE" \
             --title "FDO Providers" --clear \
             --checklist "Check the FDO Providers you want to install" 20 61 5 \
             sdf  		"OSGeo FDO Provider for SDF" ON \
             shp    		"OSGeo FDO Provider for SHP" ON \
             sqlite 		"OSGeo FDO Provider for SQLite" ON \
-            gdal    	"OSGeo FDO Provider for GDAL" ON \
+            gdal    		"OSGeo FDO Provider for GDAL" ON \
             ogr    		"OSGeo FDO Provider for OGR" ON \
             kingoracle  "OSGeo FDO Provider for Oracle" off \
             odbc	    "OSGeo FDO Provider for ODBC" off \
@@ -513,37 +524,23 @@ dialog_fdo_provider()
             postgresql  "OSGeo FDO Provider for PostgreSQL/PostGIS" off \
             sqlserverspatial "OSGeo FDO Provider for SQL Server Spatial" off \
             wfs    		"OSGeo FDO Provider for WFS" ON \
-            wms   		"OSGeo FDO Provider for WMS" ON  2> $tempfile
-
+            wms   		"OSGeo FDO Provider for WMS" ON  2> $tempfile || status=$?
+    check_dialog_status "$status" "$tempfile"
     fdo_provider_choice=$(cat $tempfile | sed s/\"//g)
-    case $? in
-      1)
-        echo "Cancelled"
-        exit 1;;
-      255)
-        echo "Cancelled"
-        exit 255;;
-    esac
     rm $tempfile
 }
 
 dialog_server()
 {
     tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/form.$$
+    status=0
     dialog --backtitle "$INSTALLER_TITLE" --title "Server Configuration" \
             --form "\nSet the port numbers that the MapGuide Server will listen on" 25 60 16 \
             "Server IP:"   1 1 "${DEFAULT_SERVER_IP}"   1 25 25 30 \
             "Admin Port:"  2 1 "${DEFAULT_ADMIN_PORT}"  2 25 25 30 \
             "Client Port:" 3 1 "${DEFAULT_CLIENT_PORT}" 3 25 25 30 \
-            "Site Port:"   4 1 "${DEFAULT_SITE_PORT}"   4 25 25 30 2> $tempfile
-    case $? in
-      1)
-        echo "Cancelled"
-        exit 1;;
-      255)
-        echo "Cancelled"
-        exit 255;;
-    esac
+            "Site Port:"   4 1 "${DEFAULT_SITE_PORT}"   4 25 25 30 2> $tempfile || status=$?
+    check_dialog_status "$status" "$tempfile"
     set_server_vars $tempfile
     rm $tempfile
 }
@@ -551,18 +548,18 @@ dialog_server()
 dialog_tomcat()
 {
     tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/form.$$
+    status=0
     dialog --title "Enable Tomcat" \
-           --yesno "Do you want to enable Tomcat to run Java MapGuide applications?" 10 40 2> $tempfile
-    case $? in
-      0)
+           --yesno "Do you want to enable Tomcat to run Java MapGuide applications?" 10 40 2> $tempfile || status=$?
+    if [ "$status" = "0" ]; then
         HAVE_TOMCAT=1
         #echo "Enable tomcat"
-        ;;
-      1)
+    elif [ "$status" = "1" ]; then
         HAVE_TOMCAT=0
         #echo "Disable tomcat"
-        ;;
-    esac
+    else
+        check_dialog_status "$status" "$tempfile"
+    fi
     rm $tempfile
 }
 
@@ -570,8 +567,9 @@ dialog_webtier()
 {
     while true; do
         tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/form.$$
+        status=0
         dialog --backtitle "$INSTALLER_TITLE" --title "Web Tier Configuration" \
-                --form "\nSet the port numbers that Apache/Tomcat will listen on.\n\nTomcat only needs to be enabled if you are intending to run Java MapGuide applications.\n\nMgDevHttpServer is an optional MapAgent-only development server that runs alongside Apache." 25 60 16 \
+                --form "\nSet the port numbers that Apache/Tomcat will listen on.\n\nTomcat is only needed for Java MapGuide applications; MgDevHttpServer is an optional MapAgent-only development server." 23 72 12 \
                 "Connect to Server IP:"   1 1 "${DEFAULT_SERVER_IP}"     1 25 25 30 \
                 "Apache Port:"           2 1 "${DEFAULT_HTTPD_PORT}"    2 25 25 30 \
                 "Enable Tomcat (Y/N)?:"  3 1 "${DEFAULT_ENABLE_TOMCAT}" 3 25 1 30 \
@@ -579,40 +577,29 @@ dialog_webtier()
                 "Run httpd as user:"     5 1 "${httpd_user}"            5 25 25 30 \
                 "Run httpd as group:"    6 1 "${httpd_group}"           6 25 25 30 \
                 "MgDevHttpServer (Y/N)?:"  7 1 "N"                    7 25 1 30 \
-                "MgDevHttpServer Port:"  8 1 "${DEFAULT_DEV_HTTP_SERVER_PORT}" 8 25 25 30 2> $tempfile
-        case $? in
-          1)
-            echo "Cancelled"
-            exit 1;;
-          255)
-            echo "Cancelled"
-            exit 255;;
-        esac
+                "MgDevHttpServer Port:"  8 1 "${DEFAULT_DEV_HTTP_SERVER_PORT}" 8 25 25 30 2> $tempfile || status=$?
+        check_dialog_status "$status" "$tempfile"
         set_webtier_vars $tempfile
         rm $tempfile
         if httpd_identity_ok; then
             return 0
         fi
         candidates=$(list_httpd_candidates)
+        status=0
         dialog --backtitle "$INSTALLER_TITLE" --title "Web Tier Configuration" --msgbox \
-                "The user '${httpd_user}' or group '${httpd_group}' does not exist on this system.\n\nAccounts present: ${candidates:-none detected}\n\nEnter an existing user and group." 12 62
+                "The user '${httpd_user}' or group '${httpd_group}' does not exist on this system.\n\nAccounts present: ${candidates:-none detected}\n\nEnter an existing user and group." 12 62 || status=$?
+        check_dialog_status "$status" ""
     done
 }
 
 dialog_packages()
 {
     tempfile=$(mktemp 2>/dev/null) || tempfile=/tmp/form.$$
+    status=0
     dialog --backtitle "$INSTALLER_TITLE" --title "Resource Packages" \
-            --form "\nOptionally load every .mgp resource package in a directory before the server is started.\n\nLeave blank to load none." 15 70 2 \
-            "Packages directory:" 1 1 "${LOAD_PACKAGES_DIR}" 1 25 45 0 2> $tempfile
-    case $? in
-      1)
-        echo "Cancelled"
-        exit 1;;
-      255)
-        echo "Cancelled"
-        exit 255;;
-    esac
+            --form "\nOptionally load every .mgp resource package in a directory before the server is started.\n\nLeave blank to load none." 15 72 3 \
+            "Packages directory:" 1 1 "${LOAD_PACKAGES_DIR}" 1 22 44 255 2> $tempfile || status=$?
+    check_dialog_status "$status" "$tempfile"
     LOAD_PACKAGES_DIR=$(cat $tempfile)
     rm $tempfile
 }
@@ -628,18 +615,12 @@ dialog_extras()
     if [ "$HAVE_TOMCAT" = "1" ]; then
         set -- "$@" notomcatstart "do not start tomcat" OFF
     fi
+    status=0
     $DIALOG --backtitle "$INSTALLER_TITLE" \
             --title "Extra Features" --clear \
             --checklist "Check the extra features you want to enable/install" 20 61 5 \
-            "$@" 2> $tempfile
-    case $? in
-      1)
-        echo "Cancelled"
-        exit 1;;
-      255)
-        echo "Cancelled"
-        exit 255;;
-    esac
+            "$@" 2> $tempfile || status=$?
+    check_dialog_status "$status" "$tempfile"
     extras_choice=$(cat $tempfile | sed s/\"//g)
     for extra in $extras_choice
     do
